@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { calcMaxCurrentA, calcMinTraceWidthMil } from "../dist/rules/ipc2221.js";
+import { getInterfaceSpec, getProcessProfile, listProcessProfiles } from "../dist/rules/process-db.js";
+
+test("IPC-2221 external 1A 1oz 10C matches standard reference (~11.8 mil)", () => {
+  const res = calcMinTraceWidthMil({
+    currentA: 1.0,
+    copperOz: 1.0,
+    tempRiseC: 10.0,
+    layer: "external",
+  });
+  assert.ok(res.minWidthMil > 11.4 && res.minWidthMil < 12.2, `got ${res.minWidthMil}`);
+  assert.ok(res.minWidthMm > 0.29 && res.minWidthMm < 0.31, `got ${res.minWidthMm}`);
+});
+
+test("IPC-2221 internal layer requires significantly wider trace than external", () => {
+  const ext = calcMinTraceWidthMil({ currentA: 1.0, copperOz: 1.0, tempRiseC: 10.0, layer: "external" });
+  const intl = calcMinTraceWidthMil({ currentA: 1.0, copperOz: 1.0, tempRiseC: 10.0, layer: "internal" });
+  assert.ok(intl.minWidthMil > ext.minWidthMil * 2.4);
+});
+
+test("calcMaxCurrentA is inverse of calcMinTraceWidthMil", () => {
+  const res = calcMinTraceWidthMil({ currentA: 2.5, copperOz: 1.0, tempRiseC: 10.0, layer: "external" });
+  const maxA = calcMaxCurrentA({ widthMil: res.minWidthMil, copperOz: 1.0, tempRiseC: 10.0, layer: "external" });
+  assert.ok(Math.abs(maxA - 2.5) < 1e-6);
+});
+
+test("IPC-2221 rejects non-positive inputs", () => {
+  assert.throws(() => calcMinTraceWidthMil({ currentA: 0 }), RangeError);
+  assert.throws(() => calcMinTraceWidthMil({ currentA: -1, copperOz: 1 }), RangeError);
+  assert.throws(() => calcMinTraceWidthMil({ currentA: 1, tempRiseC: 0 }), RangeError);
+});
+
+test("JLC process knowledge base loads profiles and interfaces", () => {
+  const profiles = listProcessProfiles();
+  assert.ok(profiles.length >= 3);
+  const twoLayer = getProcessProfile("jlc-2layer-free-1oz");
+  assert.equal(twoLayer?.minTraceWidthMil, 5.0);
+  const usb2 = getInterfaceSpec("usb2");
+  assert.equal(usb2?.targetDiffImpedanceOhm, 90);
+});

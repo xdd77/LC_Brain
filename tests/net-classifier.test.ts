@@ -1,0 +1,42 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { classifyNets, detectDifferentialPairCandidates } from "../dist/rules/net-classifier.js";
+
+test("detectDifferentialPairCandidates matches real USB hub board nets", () => {
+  const nets = ["$1N29", "GND", "+5V", "CC1", "CC2", "DP1", "DM1", "DP2", "DM2", "DP", "DM"];
+  const pairs = detectDifferentialPairCandidates(nets);
+
+  assert.equal(pairs.length, 3);
+  assert.deepEqual(
+    pairs.map((p) => `${p.positiveNet}/${p.negativeNet}`).sort(),
+    ["DP/DM", "DP1/DM1", "DP2/DM2"],
+  );
+});
+
+test("detectDifferentialPairCandidates supports _P/_N, _D+/D-, TXP/TXN, CANH/CANL", () => {
+  const pairs = detectDifferentialPairCandidates([
+    "ETH_TX_P",
+    "ETH_TX_N",
+    "USB_D+",
+    "USB_D-",
+    "CANH",
+    "CANL",
+  ]);
+  assert.equal(pairs.length, 3);
+});
+
+test("classifyNets separates ground, power, diff_pair, signal and honors overrides", () => {
+  const classified = classifyNets(["GND", "+5V", "CC1", "DP1", "DM1", "CUSTOM_RAIL"], {
+    powerOverrides: { CUSTOM_RAIL: 3.5 },
+  });
+
+  const byNet = new Map(classified.map((c) => [c.net, c]));
+  assert.equal(byNet.get("GND")?.category, "ground");
+  assert.equal(byNet.get("+5V")?.category, "power");
+  assert.equal(byNet.get("+5V")?.expectedCurrentA, 1.5);
+  assert.equal(byNet.get("CC1")?.category, "signal");
+  assert.equal(byNet.get("DP1")?.category, "diff_pair");
+  assert.equal(byNet.get("DP1")?.diffPairPartner, "DM1");
+  assert.equal(byNet.get("CUSTOM_RAIL")?.category, "power");
+  assert.equal(byNet.get("CUSTOM_RAIL")?.expectedCurrentA, 3.5);
+});
