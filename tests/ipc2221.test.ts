@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
+import { DEFAULT_JLC_KNOWLEDGE_BASE } from "../dist/core/knowledge/default-db.js";
 import { calcMaxCurrentA, calcMinTraceWidthMil } from "../dist/rules/ipc2221.js";
 import { getInterfaceSpec, getProcessProfile, listProcessProfiles } from "../dist/rules/process-db.js";
 
@@ -39,4 +41,9 @@ test("JLC process knowledge base loads profiles and interfaces", () => {
   assert.equal(twoLayer?.minTraceWidthMil, 5.0);
   const usb2 = getInterfaceSpec("usb2");
   assert.equal(usb2?.targetDiffImpedanceOhm, 90);
+});
+
+test("DEFAULT_JLC_KNOWLEDGE_BASE stays in lockstep with knowledge/jlc-process.json", () => {
+  const jsonText = readFileSync(new URL("../knowledge/jlc-process.json", import.meta.url), "utf-8");
+  assert.deepEqual(DEFAULT_JLC_KNOWLEDGE_BASE, JSON.parse(jsonText));
 });

@@ -1,9 +1,52 @@
 /**
  * Core domain types matching JLCEDA Pro (lceda-pro v4.1.128) PCB & DRC APIs.
- * All coordinates and trace widths are in `mil` unless explicitly noted.
+ * All coordinates, trace widths, sizes, and distances are in `mil` unless explicitly noted.
  */
 
 export type LayerId = number;
+
+export interface StackupSpec {
+  name: string;
+  dielectricEr: number;
+  topToInner1Mil: number;
+}
+
+export interface ProcessProfile {
+  id: string;
+  name: string;
+  layers: number;
+  copperOz: number;
+  innerCopperOz: number;
+  minTraceWidthMil: number;
+  freeMinTraceWidthMil: number;
+  minClearanceMil: number;
+  minViaDrillMil: number;
+  minViaDiameterMil: number;
+  minSilkWidthMil: number;
+  minSilkHeightMil: number;
+  silkToPadClearanceMil: number;
+  defaultTempRiseC: number;
+  stackup?: StackupSpec;
+  notes: string;
+}
+
+export interface InterfaceSpec {
+  id: string;
+  name: string;
+  targetDiffImpedanceOhm: number | null;
+  impedanceTolerancePct: number | null;
+  maxSkewMil: number | null;
+  recommendedMinSpacingMil: number;
+  notes: string;
+}
+
+export interface JlcKnowledgeBase {
+  version: string;
+  unit: string;
+  profiles: ProcessProfile[];
+  interfaces: InterfaceSpec[];
+  powerDefaults: Record<string, number>;
+}
 
 export interface PcbLine {
   primitiveId: string;
@@ -18,15 +61,45 @@ export interface PcbLine {
   primitiveLock: boolean;
 }
 
+export interface PcbArc {
+  primitiveId: string;
+  primitiveType?: string;
+  net: string;
+  layer: LayerId;
+  startX: number;
+  startY: number;
+  endX: number;
+  endY: number;
+  arcAngle: number;
+  lineWidth: number;
+  primitiveLock: boolean;
+}
+
+export interface PcbVia {
+  primitiveId: string;
+  primitiveType?: string;
+  net: string;
+  x: number;
+  y: number;
+  holeDiameter: number;
+  diameter: number;
+  viaType?: string | number;
+  primitiveLock: boolean;
+}
+
 export interface PcbPad {
   primitiveId: string;
   net: string;
   layer: LayerId;
+  padNumber?: string;
   x: number;
   y: number;
+  rotation?: number;
   width?: number;
   height?: number;
+  shapeType?: string;
   holeDiameter?: number;
+  primitiveLock?: boolean;
 }
 
 export interface PcbString {
@@ -37,7 +110,27 @@ export interface PcbString {
   y: number;
   fontSize?: number;
   lineWidth?: number;
+  alignMode?: string | number;
   rotation?: number;
+  mirror?: boolean;
+  primitiveLock?: boolean;
+}
+
+export interface StackupLayer {
+  name?: string;
+  layerId?: number;
+  type?: string;
+  thickness?: number;
+  material?: string;
+  dielectricEr?: number;
+  copperWeight?: number;
+  [key: string]: unknown;
+}
+
+export interface BoardStackup {
+  layers: StackupLayer[];
+  totalThickness?: number;
+  unit?: string;
 }
 
 export interface NetRuleEntry {
@@ -100,8 +193,11 @@ export interface BoardSnapshot {
   projectName?: string;
   documentUuid: string;
   lines: PcbLine[];
+  arcs?: PcbArc[];
+  vias?: PcbVia[];
   pads: PcbPad[];
   strings: PcbString[];
+  stackup?: BoardStackup;
   netRules: NetRuleEntry[];
   differentialPairs: DifferentialPairItem[];
   drc?: DrcResult;
@@ -111,9 +207,17 @@ export type Severity = "error" | "warning" | "info";
 
 export type FixTier = "rule_writeback" | "safe_autofix" | "manual_review";
 
+export type FindingCategory =
+  | "trace_width"
+  | "via"
+  | "topology"
+  | "diff_pair"
+  | "dfm"
+  | "drc";
+
 export interface Finding {
   id: string;
-  category: "trace_width" | "diff_pair" | "dfm" | "drc";
+  category: FindingCategory;
   severity: Severity;
   tier: FixTier;
   net?: string;
@@ -128,4 +232,69 @@ export interface DeltaDrcReport {
   resolved: DrcViolation[];
   unchangedCount: number;
   safeToCommit: boolean;
+}
+
+export interface PowerNetMetric {
+  net: string;
+  category: "power" | "ground";
+  expectedCurrentA: number;
+  requiredWidthOuterMil: number;
+  requiredWidthInnerMil: number;
+  segmentCount: number;
+  totalLengthMil: number;
+  minObservedWidthMil: number | null;
+  maxSafeCurrentA: number | null;
+  bottleneckPrimitiveId?: string;
+  bottleneckLayer?: LayerId;
+  bottleneckPosition?: DrcPosition;
+  undersizedCount: number;
+}
+
+export interface DiffPairMetric {
+  name: string;
+  positiveNet: string;
+  negativeNet: string;
+  declaredInEda: boolean;
+  hasRuleConfigured: boolean;
+  inferredInterfaceId: string;
+  maxSkewMil: number | null;
+  lengthPMil: number;
+  lengthNMil: number;
+  skewMil: number;
+  observedWidthsMil: number[];
+}
+
+export interface AuditOptions {
+  profileId?: string;
+  powerOverrides?: Record<string, number>;
+  tempRiseC?: number;
+}
+
+export interface AuditSummary {
+  totalFindings: number;
+  bySeverity: Record<Severity, number>;
+  byTier: Record<FixTier, number>;
+  byCategory: Record<FindingCategory, number>;
+  counts: {
+    lines: number;
+    arcs: number;
+    vias: number;
+    pads: number;
+    strings: number;
+    powerNets: number;
+    diffPairs: number;
+    drcViolations: number;
+  };
+}
+
+export interface AuditReport {
+  generatedAt: string;
+  profile: ProcessProfile;
+  projectName?: string;
+  documentUuid: string;
+  editorVersion: string;
+  summary: AuditSummary;
+  powerMetrics: PowerNetMetric[];
+  diffPairMetrics: DiffPairMetric[];
+  findings: Finding[];
 }

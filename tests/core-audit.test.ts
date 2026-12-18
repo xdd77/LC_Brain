@@ -1,0 +1,412 @@
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { analyzeDfmAndRules } from "../dist/core/analyzers/dfm-audit.js";
+import { analyzeDifferentialPairs } from "../dist/core/analyzers/diff-pair.js";
+import { analyzePowerAndProcess } from "../dist/core/analyzers/power-width.js";
+import { analyzeTopology } from "../dist/core/analyzers/topology.js";
+import { runBoardAudit } from "../dist/core/audit-engine.js";
+import {
+  angleBetweenVectorsDeg,
+  arcLengthMil,
+  boxDistanceMil,
+  padBoundingBox,
+} from "../dist/core/geometry/primitives.js";
+import { getProcessProfile } from "../dist/core/knowledge/default-db.js";
+import { formatAuditReportMarkdown } from "../dist/core/report-formatter.js";
+import type { BoardSnapshot } from "../dist/types/pcb.js";
+
+function collectTsFiles(dir: string): string[] {
+  const files: string[] = [];
+  for (const entry of readdirSync(dir)) {
+    const full = join(dir, entry);
+    if (statSync(full).isDirectory()) {
+      files.push(...collectTsFiles(full));
+    } else if (full.endsWith(".ts")) {
+      files.push(full);
+    }
+  }
+  return files;
+}
+
+test("src/core, rules, analyzers, and types have zero node:* imports so they compile cleanly for .eext extensions", () => {
+  const dirs = ["../src/core", "../src/rules", "../src/analyzers", "../src/types"];
+  let totalChecked = 0;
+  for (const relDir of dirs) {
+    const absDir = fileURLToPath(new URL(relDir, import.meta.url));
+    const files = collectTsFiles(absDir);
+    totalChecked += files.length;
+    for (const f of files) {
+      const content = readFileSync(f, "utf-8");
+      assert.equal(
+        /from\s+["']node:/.test(content),
+        false,
+        `Found forbidden node: import in ${f}`,
+      );
+    }
+  }
+  assert.ok(totalChecked >= 11);
+});
+
+test("geometry primitives compute exact arc length, angle, and box distance", () => {
+  const semiCircle = arcLengthMil({
+    startX: 0,
+    startY: 0,
+    endX: 200,
+    endY: 0,
+    arcAngle: 180,
+  });
+  assert.ok(Math.abs(semiCircle - Math.PI * 100) < 0.01, `got ${semiCircle}`);
+
+  assert.ok(Math.abs(angleBetweenVectorsDeg(1, 0, 1, 1) - 45) < 1e-6);
+  assert.ok(Math.abs(angleBetweenVectorsDeg(1, 0, -1, 1) - 135) < 1e-6);
+
+  const b1 = { minX: 0, minY: 0, maxX: 10, maxY: 10 };
+  const b2 = { minX: 16, minY: 0, maxX: 26, maxY: 10 };
+  const overlap = { minX: 5, minY: 5, maxX: 15, maxY: 15 };
+  assert.equal(boxDistanceMil(b1, b2), 6);
+  assert.equal(boxDistanceMil(b1, overlap), 0);
+
+  const padBox = padBoundingBox({
+    primitiveId: "p1",
+    net: "VCC",
+    layer: 1,
+    x: 100,
+    y: 100,
+    width: 40,
+    height: 20,
+    rotation: 90,
+  });
+  assert.ok(Math.abs(padBox.maxX - padBox.minX - 20) < 1e-6);
+  assert.ok(Math.abs(padBox.maxY - padBox.minY - 40) < 1e-6);
+});
+
+test("power analyzer catches outer/inner bottlenecks, fab limits, and undersized vias", () => {
+  const profile4L = getProcessProfile("jlc-4layer-std-1oz")!;
+  const snapshot: BoardSnapshot = {
+    capturedAt: "2026-12-18T00:00:00Z",
+    editorVersion: "4.1.128",
+    documentUuid: "doc1",
+    lines: [
+      {
+        primitiveId: "l_pwr_outer_ok",
+        primitiveType: "Line",
+        net: "+5V",
+        layer: 1,
+        startX: 0,
+        startY: 0,
+        endX: 100,
+        endY: 0,
+        lineWidth: 30,
+        primitiveLock: false,
+      },
+      {
+        primitiveId: "l_pwr_inner_narrow",
+        primitiveType: "Line",
+        net: "+5V",
+        layer: 15, // INNER_1: 0.5oz requires much wider trace for 1.5A!
+        startX: 100,
+        startY: 0,
+        endX: 200,
+        endY: 0,
+        lineWidth: 12,
+        primitiveLock: false,
+      },
+      {
+        primitiveId: "l_fab_too_thin",
+        primitiveType: "Line",
+        net: "SIG1",
+        layer: 1,
+        startX: 0,
+        startY: 100,
+        endX: 100,
+        endY: 100,
+        lineWidth: 3.0, // Below 3.5 mil min
+        primitiveLock: true,
+      },
+      {
+        primitiveId: "l_cost_adder",
+        primitiveType: "Line",
+        net: "SIG2",
+        layer: 1,
+        startX: 0,
+        startY: 200,
+        endX: 100,
+        endY: 200,
+        lineWidth: 4.0, // Between 3.5 and 5.0 mil
+        primitiveLock: false,
+      },
+    ],
+    vias: [
+      {
+        primitiveId: "v_bad",
+        net: "+5V",
+        x: 100,
+        y: 0,
+        holeDiameter: 8, // Below 12 mil
+        diameter: 12, // Annular ring = 2 mil (< 3.5 mil)
+        primitiveLock: false,
+      },
+    ],
+    pads: [],
+    strings: [],
+    netRules: [],
+    differentialPairs: [],
+  };
+
+  const { powerMetrics, findings } = analyzePowerAndProcess(snapshot, profile4L);
+  const plus5v = powerMetrics.find((m) => m.net === "+5V");
+  assert.ok(plus5v);
+  assert.equal(plus5v.bottleneckPrimitiveId, "l_pwr_inner_narrow");
+  assert.equal(plus5v.bottleneckLayer, 15);
+  assert.ok(plus5v.requiredWidthInnerMil > plus5v.requiredWidthOuterMil * 2);
+
+  const ids = findings.map((f) => f.id);
+  assert.ok(ids.some((id) => id.startsWith("PWR-")));
+  assert.ok(ids.some((id) => id.startsWith("FAB-W-")));
+  assert.ok(ids.some((id) => id.startsWith("COST-W-")));
+  assert.ok(ids.some((id) => id.startsWith("VIA-DRILL-")));
+  assert.ok(ids.some((id) => id.startsWith("VIA-RING-")));
+});
+
+test("topology analyzer detects true dangling stubs and acute angles without false positives", () => {
+  const snapshot: BoardSnapshot = {
+    capturedAt: "2026-12-18T00:00:00Z",
+    editorVersion: "4.1.128",
+    documentUuid: "doc2",
+    lines: [
+      // Clean pad-to-pad 135-deg bend (no stub, no acute angle)
+      {
+        primitiveId: "clean_1",
+        primitiveType: "Line",
+        net: "CLK",
+        layer: 1,
+        startX: 0,
+        startY: 0,
+        endX: 100,
+        endY: 0,
+        lineWidth: 6,
+        primitiveLock: false,
+      },
+      {
+        primitiveId: "clean_2",
+        primitiveType: "Line",
+        net: "CLK",
+        layer: 1,
+        startX: 100,
+        startY: 0,
+        endX: 150,
+        endY: 50,
+        lineWidth: 6,
+        primitiveLock: false,
+      },
+      // Acute 45-deg bend + dangling stub at (1000, 1000)
+      {
+        primitiveId: "acute_a",
+        primitiveType: "Line",
+        net: "DATA",
+        layer: 1,
+        startX: 500,
+        startY: 500,
+        endX: 600,
+        endY: 500,
+        lineWidth: 6,
+        primitiveLock: false,
+      },
+      {
+        primitiveId: "acute_b",
+        primitiveType: "Line",
+        net: "DATA",
+        layer: 1,
+        startX: 600,
+        startY: 500,
+        endX: 540,
+        endY: 560, // bends back -> 45 deg angle at (600, 500)
+        lineWidth: 6,
+        primitiveLock: false,
+      },
+      // Dangling stub on DATA
+      {
+        primitiveId: "stub_1",
+        primitiveType: "Line",
+        net: "DATA",
+        layer: 1,
+        startX: 500,
+        startY: 500,
+        endX: 500,
+        endY: 700,
+        lineWidth: 6,
+        primitiveLock: false,
+      },
+    ],
+    pads: [
+      { primitiveId: "pad_c1", net: "CLK", layer: 1, x: 0, y: 0, width: 20, height: 20 },
+      { primitiveId: "pad_c2", net: "CLK", layer: 1, x: 150, y: 50, width: 20, height: 20 },
+      { primitiveId: "pad_d1", net: "DATA", layer: 1, x: 540, y: 560, width: 20, height: 20 },
+    ],
+    strings: [],
+    netRules: [],
+    differentialPairs: [],
+  };
+
+  const findings = analyzeTopology(snapshot);
+  const stubs = findings.filter((f) => f.id.startsWith("TOPO-STUB-"));
+  const acutes = findings.filter((f) => f.id.startsWith("TOPO-ACUTE-"));
+
+  assert.equal(stubs.length, 1);
+  assert.equal(stubs[0].primitiveId, "stub_1");
+  assert.deepEqual(stubs[0].position, { x: 500, y: 700 });
+
+  assert.equal(acutes.length, 1);
+  assert.deepEqual(acutes[0].position, { x: 600, y: 500 });
+});
+
+test("diff-pair analyzer computes length, skew, undeclared pairs, and width jumps", () => {
+  const snapshot: BoardSnapshot = {
+    capturedAt: "2026-12-18T00:00:00Z",
+    editorVersion: "4.1.128",
+    documentUuid: "doc3",
+    lines: [
+      {
+        primitiveId: "dp_1",
+        primitiveType: "Line",
+        net: "USB_DP",
+        layer: 1,
+        startX: 0,
+        startY: 0,
+        endX: 200,
+        endY: 0,
+        lineWidth: 8,
+        primitiveLock: false,
+      },
+      {
+        primitiveId: "dp_2",
+        primitiveType: "Line",
+        net: "USB_DP",
+        layer: 1,
+        startX: 200,
+        startY: 0,
+        endX: 200,
+        endY: 50,
+        lineWidth: 10, // width jump 8 -> 10
+        primitiveLock: false,
+      },
+      {
+        primitiveId: "dm_1",
+        primitiveType: "Line",
+        net: "USB_DM",
+        layer: 1,
+        startX: 0,
+        startY: 20,
+        endX: 120,
+        endY: 20,
+        lineWidth: 8,
+        primitiveLock: false,
+      },
+    ],
+    pads: [],
+    strings: [],
+    netRules: [
+      { type: "net", name: "USB_DP", Track: "default", "Differential Pair": "default" },
+      { type: "net", name: "USB_DM", Track: "default", "Differential Pair": "default" },
+    ],
+    differentialPairs: [],
+  };
+
+  const { diffPairMetrics, findings } = analyzeDifferentialPairs(snapshot);
+  assert.equal(diffPairMetrics.length, 1);
+  assert.equal(diffPairMetrics[0].lengthPMil, 250);
+  assert.equal(diffPairMetrics[0].lengthNMil, 120);
+  assert.equal(diffPairMetrics[0].skewMil, 130);
+  assert.equal(diffPairMetrics[0].declaredInEda, false);
+
+  const ids = findings.map((f) => f.id);
+  assert.ok(ids.some((id) => id.startsWith("DIFF-DECL-")));
+  assert.ok(ids.some((id) => id.startsWith("DIFF-RULE-")));
+  assert.ok(ids.some((id) => id.startsWith("DIFF-SKEW-")));
+  assert.ok(ids.some((id) => id.startsWith("DIFF-WIDTH-")));
+});
+
+test("dfm analyzer catches silkscreen-to-pad collisions on same/multi layer and formats full report", () => {
+  const profile2L = getProcessProfile("jlc-2layer-free-1oz")!;
+  const snapshot: BoardSnapshot = {
+    capturedAt: "2026-12-18T00:00:00Z",
+    editorVersion: "4.1.128",
+    projectName: "FixtureBoard",
+    documentUuid: "doc4",
+    lines: [
+      {
+        primitiveId: "l_vbat",
+        primitiveType: "Line",
+        net: "VBAT",
+        layer: 1,
+        startX: 0,
+        startY: 0,
+        endX: 300,
+        endY: 0,
+        lineWidth: 8,
+        primitiveLock: false,
+      },
+    ],
+    pads: [
+      {
+        primitiveId: "pad_top",
+        net: "VBAT",
+        layer: 1,
+        padNumber: "1",
+        x: 100,
+        y: 100,
+        width: 40,
+        height: 40,
+      },
+      {
+        primitiveId: "pad_bot",
+        net: "GND",
+        layer: 2,
+        padNumber: "2",
+        x: 500,
+        y: 500,
+        width: 40,
+        height: 40,
+      },
+    ],
+    strings: [
+      {
+        primitiveId: "str_hit",
+        text: "U1",
+        layer: 3, // TOP_SILKSCREEN
+        x: 90,
+        y: 90,
+        fontSize: 40,
+        lineWidth: 6,
+        alignMode: 5,
+      },
+      {
+        primitiveId: "str_other_side",
+        text: "J1",
+        layer: 3, // TOP_SILKSCREEN does NOT collide with BOTTOM pad at (500, 500)
+        x: 500,
+        y: 500,
+        fontSize: 40,
+        lineWidth: 6,
+        alignMode: 5,
+      },
+    ],
+    netRules: [{ type: "net", name: "VBAT", Track: "default", "Safe Spacing": "default" }],
+    differentialPairs: [],
+  };
+
+  const dfmFindings = analyzeDfmAndRules(snapshot, profile2L);
+  const silkPadHits = dfmFindings.filter((f) => f.id.startsWith("SILK-PAD-"));
+  assert.equal(silkPadHits.length, 1);
+  assert.equal(silkPadHits[0].primitiveId, "str_hit");
+
+  const report = runBoardAudit(snapshot, { profileId: "jlc-2layer-free-1oz" });
+  const md = formatAuditReportMarkdown(report);
+  assert.match(md, /# LC-Brain PCB 深度体检报告/);
+  assert.match(md, /FixtureBoard/);
+  assert.match(md, /VBAT/);
+  assert.match(md, /str_hit/);
+});
