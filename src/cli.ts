@@ -1,24 +1,45 @@
 #!/usr/bin/env node
 import { realpathSync } from "node:fs";
+import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+import { extractBoardSnapshot } from "./bridge/board-extractor.js";
 import { detectCliExecutable, listSessions, runDoctor } from "./bridge/cli-runner.js";
+import { runBoardAudit } from "./core/audit-engine.js";
+import { formatAuditReportMarkdown } from "./core/report-formatter.js";
 import { calcMinTraceWidthMil, type TraceLayerPosition } from "./rules/ipc2221.js";
 import { listInterfaceSpecs, listProcessProfiles } from "./rules/process-db.js";
+import type { BoardSnapshot } from "./types/pcb.js";
 
 export interface ParsedCliCommand {
-  command: "help" | "rules-list" | "rules-calc" | "doctor";
+  command: "help" | "rules-list" | "rules-calc" | "doctor" | "check";
   currentA?: number;
   copperOz?: number;
   tempRiseC?: number;
   layer?: TraceLayerPosition;
+  profileId?: string;
+  powerOverrides?: Record<string, number>;
+  snapshotPath?: string;
+  saveSnapshotPath?: string;
+  outPath?: string;
+  includeDrc?: boolean;
+  json?: boolean;
 }
 
-const HELP_TEXT = `LC-Brain v0.1.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
+const HELP_TEXT = `LC-Brain v0.2.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
 
 Usage:
   lc-brain <command> [options]
 
 Commands:
+  check [options]             Run full read-only PCB audit on active JLCEDA board or snapshot
+    --profile <id>            Process profile id (default: jlc-2layer-free-1oz)
+    --power <NET=A,...>       Override expected rail currents (e.g. +5V=2.0,VBAT=3.0)
+    --temp-rise <C>           Allowed temperature rise in °C
+    --snapshot <path>         Audit an offline BoardSnapshot JSON file instead of live EDA
+    --save-snapshot <path>    Save extracted BoardSnapshot JSON to file
+    --out <path>              Write report (Markdown or JSON) to file
+    --no-drc                  Skip running live pcb_Drc.checkDetailed()
+    --json                    Print AuditReport as JSON instead of Markdown
   rules list                  List JLC process profiles and high-speed interface specs
   rules calc [options]        Calculate IPC-2221 minimum copper trace width
     --current <A>             Required load current in Amps (e.g. 2.0)
@@ -31,10 +52,33 @@ Commands:
 
 function readFlagValue(args: string[], flag: string): string | undefined {
   const idx = args.indexOf(flag);
-  if (idx === -1 || idx + 1 >= args.length) {
+  if (idx === -1) {
     return undefined;
   }
-  return args[idx + 1];
+  const next = args[idx + 1];
+  if (next === undefined || next.startsWith("--")) {
+    throw new Error(`Missing value for flag ${flag}`);
+  }
+  return next;
+}
+
+export function parsePowerOverrides(raw: string): Record<string, number> {
+  const result: Record<string, number> = {};
+  for (const item of raw.split(",")) {
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const eqIdx = trimmed.lastIndexOf("=");
+    if (eqIdx <= 0 || eqIdx === trimmed.length - 1) {
+      throw new Error(`Invalid --power entry "${trimmed}". Expected format NET=AMPS (e.g. +5V=2.0).`);
+    }
+    const net = trimmed.slice(0, eqIdx).trim();
+    const amps = Number(trimmed.slice(eqIdx + 1).trim());
+    if (!Number.isFinite(amps) || amps <= 0) {
+      throw new Error(`Invalid current for net "${net}": must be a positive number.`);
+    }
+    result[net] = amps;
+  }
+  return result;
 }
 
 export function parseCliArgs(argv: string[]): ParsedCliCommand {
@@ -45,6 +89,38 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   const [first, second, ...rest] = argv;
   if (first === "doctor") {
     return { command: "doctor" };
+  }
+
+  if (first === "check") {
+    const checkArgs = argv.slice(1);
+    const profileId = readFlagValue(checkArgs, "--profile");
+    const rawPower = readFlagValue(checkArgs, "--power");
+    const rawTemp = readFlagValue(checkArgs, "--temp-rise");
+    const snapshotPath = readFlagValue(checkArgs, "--snapshot");
+    const saveSnapshotPath = readFlagValue(checkArgs, "--save-snapshot");
+    const outPath = readFlagValue(checkArgs, "--out");
+    const includeDrc = !checkArgs.includes("--no-drc");
+    const json = checkArgs.includes("--json");
+
+    let tempRiseC: number | undefined;
+    if (rawTemp !== undefined) {
+      tempRiseC = Number(rawTemp);
+      if (!Number.isFinite(tempRiseC) || tempRiseC <= 0) {
+        throw new Error(`Invalid --temp-rise value "${rawTemp}".`);
+      }
+    }
+
+    return {
+      command: "check",
+      profileId,
+      powerOverrides: rawPower ? parsePowerOverrides(rawPower) : undefined,
+      tempRiseC,
+      snapshotPath,
+      saveSnapshotPath,
+      outPath,
+      includeDrc,
+      json,
+    };
   }
 
   if (first === "rules" && second === "list") {
@@ -159,6 +235,41 @@ async function handleDoctor(): Promise<void> {
   );
 }
 
+async function handleCheck(parsed: ParsedCliCommand): Promise<void> {
+  let snapshot: BoardSnapshot;
+  if (parsed.snapshotPath) {
+    const raw = await readFile(parsed.snapshotPath, "utf-8");
+    snapshot = JSON.parse(raw) as BoardSnapshot;
+  } else {
+    snapshot = await extractBoardSnapshot({
+      includeDrc: parsed.includeDrc ?? true,
+    });
+  }
+
+  if (parsed.saveSnapshotPath) {
+    await writeFile(parsed.saveSnapshotPath, JSON.stringify(snapshot, null, 2), "utf-8");
+  }
+
+  const report = runBoardAudit(snapshot, {
+    profileId: parsed.profileId,
+    powerOverrides: parsed.powerOverrides,
+    tempRiseC: parsed.tempRiseC,
+  });
+
+  const output = parsed.json
+    ? JSON.stringify(report, null, 2)
+    : formatAuditReportMarkdown(report);
+
+  if (parsed.outPath) {
+    await writeFile(parsed.outPath, output, "utf-8");
+    console.log(
+      `体检完成：共检出 ${report.summary.totalFindings} 项（严重 ${report.summary.bySeverity.error}，警告 ${report.summary.bySeverity.warning}），报告已写入 ${parsed.outPath}`,
+    );
+  } else {
+    console.log(output);
+  }
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const parsed = parseCliArgs(argv);
   switch (parsed.command) {
@@ -173,6 +284,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return;
     case "doctor":
       await handleDoctor();
+      return;
+    case "check":
+      await handleCheck(parsed);
       return;
   }
 }
