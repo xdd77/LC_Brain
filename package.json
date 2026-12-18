@@ -1,0 +1,37 @@
+{
+  "name": "lc-brain",
+  "version": "0.1.0",
+  "description": "Rule-as-Code PCB checker and transactional safe auto-fixer for JLCEDA Pro (EasyEDA Pro).",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/xdd77/LC_Brain.git"
+  },
+  "bin": {
+    "lc-brain": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test tests/*.test.ts",
+    "cli": "node dist/cli.js"
+  },
+  "keywords": [
+    "jlceda",
+    "easyeda",
+    "pcb",
+    "drc",
+    "dfm",
+    "mcp",
+    "ai-agent"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.24.3",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "typescript": "^5.8.2"
+  }
+}
