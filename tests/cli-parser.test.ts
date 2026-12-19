@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { buildExtractBoardScript } from "../dist/bridge/board-extractor.js";
 import { extractJsonEnvelope } from "../dist/bridge/cli-runner.js";
+import { buildExecuteFixScript } from "../dist/bridge/fix-executor.js";
 import { parseCliArgs, parsePowerOverrides } from "../dist/cli.js";
 
 test("extractJsonEnvelope strips JLCEDA [WARNING] preamble and extracts JSON", () => {
@@ -93,4 +94,59 @@ test("buildExtractBoardScript embeds includeDrc setting and PCB document check",
 
   const scriptNoDrc = buildExtractBoardScript({ includeDrc: false });
   assert.match(scriptNoDrc, /if \(false\)/);
+});
+
+test("parseCliArgs handles fix command flags and guards --apply with --snapshot", () => {
+  const dryRunFix = parseCliArgs([
+    "fix",
+    "--level",
+    "rules",
+    "--profile",
+    "jlc-4layer-std-1oz",
+    "--power",
+    "+5V=2.5",
+    "--snapshot",
+    "board.json",
+    "--out",
+    "fix.md",
+    "--json",
+  ]);
+  assert.deepEqual(dryRunFix, {
+    command: "fix",
+    level: "rules",
+    apply: false,
+    profileId: "jlc-4layer-std-1oz",
+    powerOverrides: { "+5V": 2.5 },
+    tempRiseC: undefined,
+    snapshotPath: "board.json",
+    saveSnapshotPath: undefined,
+    outPath: "fix.md",
+    includeDrc: true,
+    json: true,
+  });
+
+  const liveApply = parseCliArgs(["fix", "--apply"]);
+  assert.equal(liveApply.command, "fix");
+  assert.equal(liveApply.level, "safe");
+  assert.equal(liveApply.apply, true);
+
+  assert.throws(
+    () => parseCliArgs(["fix", "--apply", "--snapshot", "board.json"]),
+    /--apply.*--snapshot/,
+  );
+  assert.throws(() => parseCliArgs(["fix", "--level", "unsafe"]), /Invalid --level/);
+});
+
+test("buildExecuteFixScript includes DRC check, rollback, and never calls save()", () => {
+  const script = buildExecuteFixScript({
+    generatedAt: "2026-12-19T00:00:00Z",
+    profileId: "jlc-2layer-free-1oz",
+    level: "safe",
+    actions: [],
+    skipped: [],
+  });
+  assert.match(script, /documentType !== 3/);
+  assert.match(script, /checkDetailed/);
+  assert.match(script, /rolled_back/);
+  assert.equal(/\.save\s*\(/.test(script), false);
 });

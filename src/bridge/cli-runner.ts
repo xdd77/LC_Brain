@@ -1,5 +1,9 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
+import { rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -170,4 +174,95 @@ export async function invokeCodeFile<T = unknown>(
     timeoutMs + 15_000,
   );
   return extractJsonEnvelope<T>(`${stdout}\n${stderr}`);
+}
+
+interface ScriptErrorPayload {
+  __lcBrainError: string;
+  documentType?: number | null;
+  message?: string;
+}
+
+function isScriptErrorPayload(val: unknown): val is ScriptErrorPayload {
+  return (
+    typeof val === "object" &&
+    val !== null &&
+    "__lcBrainError" in val &&
+    typeof (val as ScriptErrorPayload).__lcBrainError === "string"
+  );
+}
+
+/**
+ * Resolve the active JLCEDA Pro / EasyEDA Pro session, write `scriptBody`
+ * to a temporary file, execute it via `invoke --code-file`, unwrap the envelope,
+ * and guarantee cleanup of the temporary script file.
+ */
+export async function invokeScriptInLiveSession<T = unknown>(
+  scriptBody: string,
+  options: { sessionId?: string; timeoutMs?: number } = {},
+): Promise<T> {
+  const timeoutMs = options.timeoutMs ?? 120_000;
+
+  const detected = await detectCliExecutable();
+  if (!detected) {
+    throw new Error(
+      "未检测到嘉立创 EDA 专业版（lceda-pro / easyeda-pro v4.1.70+），请先安装并开启客户端。",
+    );
+  }
+
+  const doctor = await runDoctor(detected.executable);
+  if (!doctor.ok || !doctor.value?.connected) {
+    throw new Error(
+      "嘉立创 EDA 专业版未运行或本地桥接未连接，请先打开嘉立创 EDA 客户端并打开需要操作的 PCB 工程。",
+    );
+  }
+
+  const sessEnv = await listSessions(detected.executable);
+  const sessions = sessEnv.ok && Array.isArray(sessEnv.value) ? sessEnv.value : [];
+  if (sessions.length === 0) {
+    throw new Error("未找到已打开的编辑器会话，请先在嘉立创 EDA 中打开 PCB 工程。");
+  }
+
+  const targetSession = options.sessionId
+    ? sessions.find((s) => s.sessionId === options.sessionId)
+    : sessions.find((s) => s.origin === "user") ?? sessions[0];
+
+  if (!targetSession) {
+    throw new Error(`未找到指定的编辑器会话：${options.sessionId}`);
+  }
+
+  const tempScriptPath = join(tmpdir(), `lc-brain-${randomUUID()}.js`);
+  try {
+    await writeFile(tempScriptPath, scriptBody, "utf-8");
+    const envelope = await invokeCodeFile<T | ScriptErrorPayload>(
+      detected.executable,
+      targetSession.sessionId,
+      tempScriptPath,
+      timeoutMs,
+    );
+
+    if (!envelope.ok) {
+      throw new Error(
+        `JLCEDA CLI invoke 失败 [${envelope.error?.code ?? "UNKNOWN"}]: ${envelope.error?.message ?? "未知错误"}`,
+      );
+    }
+
+    if (isScriptErrorPayload(envelope.value)) {
+      if (envelope.value.__lcBrainError === "NOT_PCB_DOCUMENT") {
+        throw new Error(
+          `当前焦点文档不是 PCB（documentType=${String(envelope.value.documentType)}），请在嘉立创 EDA 中切换到 PCB 标签页后再执行。`,
+        );
+      }
+      throw new Error(
+        `编辑器脚本执行失败 [${envelope.value.__lcBrainError}]: ${envelope.value.message ?? ""}`,
+      );
+    }
+
+    if (!envelope.value || typeof envelope.value !== "object") {
+      throw new Error("JLCEDA CLI invoke 返回了空数据。");
+    }
+
+    return envelope.value;
+  } finally {
+    await rm(tempScriptPath, { force: true }).catch(() => {});
+  }
 }

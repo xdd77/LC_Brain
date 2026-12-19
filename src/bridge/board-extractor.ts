@@ -1,25 +1,10 @@
-import { randomUUID } from "node:crypto";
-import { rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import type { BoardSnapshot } from "../types/pcb.js";
-import {
-  detectCliExecutable,
-  invokeCodeFile,
-  listSessions,
-  runDoctor,
-} from "./cli-runner.js";
+import { invokeScriptInLiveSession } from "./cli-runner.js";
 
 export interface ExtractBoardOptions {
   includeDrc?: boolean;
   sessionId?: string;
   timeoutMs?: number;
-}
-
-interface ExtractorErrorPayload {
-  __lcBrainError: string;
-  documentType?: number | null;
-  message?: string;
 }
 
 /**
@@ -200,15 +185,6 @@ return {
 `;
 }
 
-function isExtractorError(val: unknown): val is ExtractorErrorPayload {
-  return (
-    typeof val === "object" &&
-    val !== null &&
-    "__lcBrainError" in val &&
-    typeof (val as ExtractorErrorPayload).__lcBrainError === "string"
-  );
-}
-
 /**
  * Extract a complete read-only `BoardSnapshot` from the running JLCEDA Pro / EasyEDA Pro PCB tab.
  */
@@ -216,69 +192,11 @@ export async function extractBoardSnapshot(
   options: ExtractBoardOptions = {},
 ): Promise<BoardSnapshot> {
   const includeDrc = options.includeDrc ?? true;
-  const timeoutMs = options.timeoutMs ?? 120_000;
-
-  const detected = await detectCliExecutable();
-  if (!detected) {
-    throw new Error(
-      "未检测到嘉立创 EDA 专业版（lceda-pro / easyeda-pro v4.1.70+），请先安装并开启客户端。",
-    );
-  }
-
-  const doctor = await runDoctor(detected.executable);
-  if (!doctor.ok || !doctor.value?.connected) {
-    throw new Error(
-      "嘉立创 EDA 专业版未运行或本地桥接未连接，请先打开嘉立创 EDA 客户端并打开需要体检的 PCB 工程。",
-    );
-  }
-
-  const sessEnv = await listSessions(detected.executable);
-  const sessions = sessEnv.ok && Array.isArray(sessEnv.value) ? sessEnv.value : [];
-  if (sessions.length === 0) {
-    throw new Error("未找到已打开的编辑器会话，请先在嘉立创 EDA 中打开 PCB 工程。");
-  }
-
-  const targetSession = options.sessionId
-    ? sessions.find((s) => s.sessionId === options.sessionId)
-    : sessions.find((s) => s.origin === "user") ?? sessions[0];
-
-  if (!targetSession) {
-    throw new Error(`未找到指定的编辑器会话：${options.sessionId}`);
-  }
-
-  const tempScriptPath = join(tmpdir(), `lc-brain-extract-${randomUUID()}.js`);
-  try {
-    await writeFile(tempScriptPath, buildExtractBoardScript({ includeDrc }), "utf-8");
-    const envelope = await invokeCodeFile<BoardSnapshot | ExtractorErrorPayload>(
-      detected.executable,
-      targetSession.sessionId,
-      tempScriptPath,
-      timeoutMs,
-    );
-
-    if (!envelope.ok) {
-      throw new Error(
-        `JLCEDA CLI invoke 失败 [${envelope.error?.code ?? "UNKNOWN"}]: ${envelope.error?.message ?? "未知错误"}`,
-      );
-    }
-
-    if (isExtractorError(envelope.value)) {
-      if (envelope.value.__lcBrainError === "NOT_PCB_DOCUMENT") {
-        throw new Error(
-          `当前焦点文档不是 PCB（documentType=${String(envelope.value.documentType)}），请在嘉立创 EDA 中切换到 PCB 标签页后再执行体检。`,
-        );
-      }
-      throw new Error(
-        `提取板卡失败 [${envelope.value.__lcBrainError}]: ${envelope.value.message ?? ""}`,
-      );
-    }
-
-    if (!envelope.value || typeof envelope.value !== "object") {
-      throw new Error("JLCEDA CLI invoke 返回了空的板卡数据。");
-    }
-
-    return envelope.value;
-  } finally {
-    await rm(tempScriptPath, { force: true }).catch(() => {});
-  }
+  return invokeScriptInLiveSession<BoardSnapshot>(
+    buildExtractBoardScript({ includeDrc }),
+    {
+      sessionId: options.sessionId,
+      timeoutMs: options.timeoutMs ?? 120_000,
+    },
+  );
 }

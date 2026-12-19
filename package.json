@@ -1,6 +1,6 @@
 {
   "name": "lc-brain",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Rule-as-Code PCB checker and transactional safe auto-fixer for JLCEDA Pro (EasyEDA Pro).",
   "type": "module",
   "repository": {
