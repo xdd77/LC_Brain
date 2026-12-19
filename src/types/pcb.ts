@@ -298,3 +298,110 @@ export interface AuditReport {
   diffPairMetrics: DiffPairMetric[];
   findings: Finding[];
 }
+
+export type FixLevel = "rules" | "safe";
+
+export interface RgbaColor {
+  r: number;
+  g: number;
+  b: number;
+  alpha: number;
+}
+
+export type FixAction =
+  | {
+      id: string;
+      tier: "rule_writeback";
+      kind: "create_diff_pair";
+      name: string;
+      positiveNet: string;
+      negativeNet: string;
+      reason: string;
+    }
+  | {
+      id: string;
+      tier: "rule_writeback";
+      kind: "create_net_class";
+      name: string;
+      nets: string[];
+      color: RgbaColor;
+      reason: string;
+    }
+  | {
+      id: string;
+      tier: "safe_autofix";
+      kind: "widen_line";
+      primitiveId: string;
+      net: string;
+      layer: LayerId;
+      beforeWidthMil: number;
+      targetWidthMil: number;
+      requiredWidthMil: number;
+      maxSafeWidthMil: number;
+      partial: boolean;
+      reason: string;
+    }
+  | {
+      id: string;
+      tier: "safe_autofix";
+      kind: "move_silkscreen";
+      primitiveId: string;
+      text: string;
+      beforeX: number;
+      beforeY: number;
+      afterX: number;
+      afterY: number;
+      beforeLineWidth?: number;
+      afterLineWidth?: number;
+      beforeFontSize?: number;
+      afterFontSize?: number;
+      directionLabel: string;
+      clearanceAfterMil: number;
+      reason: string;
+    };
+
+export interface SkippedFixItem {
+  primitiveId: string;
+  kind: "widen_line" | "move_silkscreen";
+  net?: string;
+  reason: string;
+  limitingObstacleId?: string;
+  limitingObstacleType?: string;
+  maxSafeWidthMil?: number;
+}
+
+export interface FixPlan {
+  generatedAt: string;
+  profileId: string;
+  level: FixLevel;
+  actions: FixAction[];
+  skipped: SkippedFixItem[];
+}
+
+export interface FixActionResult {
+  action: FixAction;
+  status: "dry_run" | "applied" | "rolled_back" | "failed";
+  detail: string;
+  readBack?: Record<string, unknown>;
+  introducedViolations?: DrcViolation[];
+  revertedExact?: boolean;
+}
+
+export interface FixExecutionReport {
+  executedAt: string;
+  dryRun: boolean;
+  profileId: string;
+  level: FixLevel;
+  drcBeforeCount: number;
+  drcAfterCount: number;
+  summary: {
+    totalPlanned: number;
+    applied: number;
+    rolledBack: number;
+    failed: number;
+    dryRun: number;
+    skipped: number;
+  };
+  results: FixActionResult[];
+  skipped: SkippedFixItem[];
+}

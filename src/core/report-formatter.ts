@@ -1,4 +1,12 @@
-import type { AuditReport, Finding, FixTier, Severity } from "../types/pcb.js";
+import type {
+  AuditReport,
+  Finding,
+  FixAction,
+  FixActionResult,
+  FixExecutionReport,
+  FixTier,
+  Severity,
+} from "../types/pcb.js";
 
 const SEVERITY_LABEL: Record<Severity, string> = {
   error: "🔴 严重",
@@ -104,6 +112,91 @@ export function formatAuditReportMarkdown(report: AuditReport): string {
   lines.push(`---`);
   lines.push(
     `> **工程免责声明**：本报告中的载流线宽按 IPC-2221 公式计算，高速差分约束为基于公开协议与层叠参数的参考提示，不替代全波电磁场仿真或热仿真。投板生产前请结合嘉立创下单审核页面进行人工最终确认。`,
+  );
+
+  return lines.join("\n");
+}
+
+function describeFixAction(action: FixAction): string {
+  switch (action.kind) {
+    case "create_diff_pair":
+      return `注册差分对 \`${action.name}\`（\`${action.positiveNet}\` / \`${action.negativeNet}\`）`;
+    case "create_net_class":
+      return `创建电源网络类 \`${action.name}\`（包含 ${action.nets.map((n) => `\`${n}\``).join(", ")}）`;
+    case "widen_line":
+      return `加粗导线 \`${action.primitiveId}\`（网络 \`${action.net}\`，${action.beforeWidthMil} → ${action.targetWidthMil} mil）`;
+    case "move_silkscreen":
+      return `调整丝印 "${action.text}"（\`${action.primitiveId}\`，(${action.beforeX}, ${action.beforeY}) → (${action.afterX}, ${action.afterY}) mil，${action.directionLabel}）`;
+  }
+}
+
+const STATUS_BADGE: Record<FixActionResult["status"], string> = {
+  dry_run: "🧪 预演 (Dry-Run)",
+  applied: "✅ 已应用",
+  rolled_back: "↩️ 已自动回滚",
+  failed: "❌ 失败",
+};
+
+/**
+ * Format a `FixExecutionReport` (dry-run preview or live transactional apply) as Chinese Markdown.
+ */
+export function formatFixReportMarkdown(report: FixExecutionReport): string {
+  const lines: string[] = [];
+  const { summary } = report;
+  const modeLabel = report.dryRun ? "预演模式（未改动画布，加 --apply 实机执行）" : "事务实机执行（带 DRC 签名比对自动回滚）";
+
+  lines.push(`# LC-Brain 修复${report.dryRun ? "预演" : "执行"}报告`);
+  lines.push("");
+  lines.push(`- **运行模式**：${modeLabel}`);
+  lines.push(`- **工艺档位**：\`${report.profileId}\` ｜ **修复级别**：\`${report.level}\``);
+  lines.push(`- **执行时间**：${report.executedAt}`);
+  if (!report.dryRun) {
+    lines.push(`- **DRC 违例变化**：执行前 ${report.drcBeforeCount} → 执行后 ${report.drcAfterCount}`);
+  }
+  lines.push(
+    `- **动作汇总**：计划 ${summary.totalPlanned} 项（已应用 ${summary.applied} · 自动回滚 ${summary.rolledBack} · 失败 ${summary.failed} · 预演 ${summary.dryRun}）｜ 几何/锁定拦截跳过 ${summary.skipped} 项`,
+  );
+  lines.push("");
+
+  lines.push(`## 一、计划与执行明细`);
+  lines.push("");
+  if (report.results.length === 0) {
+    lines.push(`当前无需执行的自动修复或规则写回动作。`);
+  } else {
+    for (const r of report.results) {
+      lines.push(
+        `- **${STATUS_BADGE[r.status]} \`[${r.action.id}]\`** ${describeFixAction(r.action)}`,
+      );
+      lines.push(`  - **依据**：${r.action.reason}`);
+      lines.push(`  - **状态说明**：${r.detail}`);
+      if (r.introducedViolations && r.introducedViolations.length > 0) {
+        lines.push(
+          `  - **触发回滚的违例**：${r.introducedViolations.map((v) => `${v.errorType}@(${v.position.x},${v.position.y})`).join("；")}（精确还原：${r.revertedExact ? "是" : "请人工核查"}）`,
+        );
+      }
+    }
+  }
+  lines.push("");
+
+  lines.push(`## 二、几何避障拦截 / 锁定跳过清单（保护现有拓扑）`);
+  lines.push("");
+  if (report.skipped.length === 0) {
+    lines.push(`无被拦截跳过的图元。`);
+  } else {
+    for (const item of report.skipped) {
+      const obs = item.limitingObstacleId
+        ? ` · 限制障碍物 \`${item.limitingObstacleId}\` (${item.limitingObstacleType ?? "unknown"})`
+        : "";
+      lines.push(
+        `- **🛡️ 跳过 \`${item.primitiveId}\`**（${item.kind}${item.net ? ` · 网络 \`${item.net}\`` : ""}${obs}）：${item.reason}`,
+      );
+    }
+  }
+  lines.push("");
+
+  lines.push(`---`);
+  lines.push(
+    `> **安全提示**：LC-Brain 默认不会自动保存（save）工程。实机应用修复后请先在嘉立创 EDA 中目视确认，确认无误再手动保存或 Ctrl+Z 撤销。`,
   );
 
   return lines.join("\n");
