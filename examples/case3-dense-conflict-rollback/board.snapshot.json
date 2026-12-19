@@ -1,0 +1,69 @@
+{
+  "capturedAt": "2026-12-19T11:30:00Z",
+  "editorVersion": "4.1.128",
+  "projectName": "Case3-Dense-Conflict-Rollback",
+  "documentUuid": "example-case3-pcb",
+  "lines": [
+    {
+      "primitiveId": "c3_congested_line",
+      "primitiveType": "Line",
+      "net": "+5V",
+      "layer": 1,
+      "startX": 100,
+      "startY": -100,
+      "endX": 400,
+      "endY": -100,
+      "lineWidth": 8,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c3_locked_line",
+      "primitiveType": "Line",
+      "net": "+5V",
+      "layer": 1,
+      "startX": 100,
+      "startY": -300,
+      "endX": 400,
+      "endY": -300,
+      "lineWidth": 8,
+      "primitiveLock": true
+    },
+    {
+      "primitiveId": "c3_open_line",
+      "primitiveType": "Line",
+      "net": "+5V",
+      "layer": 1,
+      "startX": 100,
+      "startY": -500,
+      "endX": 400,
+      "endY": -500,
+      "lineWidth": 8,
+      "primitiveLock": false
+    }
+  ],
+  "arcs": [],
+  "vias": [],
+  "pads": [
+    { "primitiveId": "c3_p5v_1", "net": "+5V", "layer": 1, "x": 100, "y": -100, "width": 30, "height": 30 },
+    { "primitiveId": "c3_p5v_2", "net": "+5V", "layer": 1, "x": 400, "y": -100, "width": 30, "height": 30 },
+    {
+      "primitiveId": "c3_neighbor_pad",
+      "net": "SIG_ADJ",
+      "layer": 1,
+      "padNumber": "9",
+      "x": 250,
+      "y": -124,
+      "width": 30,
+      "height": 30
+    },
+    { "primitiveId": "c3_p5v_3", "net": "+5V", "layer": 1, "x": 100, "y": -300, "width": 30, "height": 30 },
+    { "primitiveId": "c3_p5v_4", "net": "+5V", "layer": 1, "x": 400, "y": -300, "width": 30, "height": 30 },
+    { "primitiveId": "c3_p5v_5", "net": "+5V", "layer": 1, "x": 100, "y": -500, "width": 30, "height": 30 },
+    { "primitiveId": "c3_p5v_6", "net": "+5V", "layer": 1, "x": 400, "y": -500, "width": 30, "height": 30 }
+  ],
+  "strings": [],
+  "netRules": [
+    { "type": "net", "name": "+5V", "Track": "default", "Safe Spacing": "default" }
+  ],
+  "differentialPairs": []
+}

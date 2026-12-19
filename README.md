@@ -26,16 +26,16 @@ npm test
 # 1. 对当前打开的嘉立创 EDA PCB 一键执行全量深度体检（只读无损，输出 Markdown 报告）
 node dist/cli.js check --profile jlc-4layer-std-1oz --power +5V=2.0,VBAT=3.0 --out audit_report.md
 
-# 2. 离线体检已导出的 BoardSnapshot JSON（无需开启 EDA）
-node dist/cli.js check --snapshot board.json --profile jlc-2layer-free-1oz
+# 2. 预演（Dry-Run）或实机执行三档安全修复（带 2D 几何避障 + DRC 事务自动回滚）
+node dist/cli.js fix --snapshot examples/case1-power-silkscreen/board.snapshot.json --power +5V=2.0
+# node dist/cli.js fix --level safe --apply   # 实机写入正在打开的嘉立创 EDA PCB（不自动保存）
 
-# 3. 查看内置嘉立创工艺档位与高速接口规则库
+# 3. 离线体检内置样例工程（无需开启 EDA）
+node dist/cli.js check --snapshot examples/case2-usb-hub-diffpair/board.snapshot.json --profile jlc-2layer-free-1oz
+
+# 4. 查看内置嘉立创工艺档位与高速接口规则库 / 计算载流线宽 / 探测客户端
 node dist/cli.js rules list
-
-# 4. 按 IPC-2221 计算安全线宽（例：2A 电流、1oz 铜厚、10°C 温升、外层走线）
 node dist/cli.js rules calc --current 2 --copper 1 --temp-rise 10 --layer external
-
-# 5. 探测本机嘉立创 EDA CLI 安装路径与实时桥接状态
 node dist/cli.js doctor
 ```
 
@@ -48,14 +48,15 @@ LC-Brain/
 ├── knowledge/                  # 嘉立创 2/4/6 层工艺边界与接口规范 (JSON)
 ├── src/core/                   # 零 Node 依赖纯 TS 算法内核（同时服务 .eext 扩展与 CLI/MCP）
 │   ├── knowledge/              #   内置 Rule-as-Code 工艺与接口知识库
-│   ├── geometry/               #   2D 计算几何基元（圆弧精确弧长、夹角、包围盒边距）
+│   ├── geometry/               #   2D 计算几何基元与净空避障求解（圆弧弧长、夹角、8向丝印避障）
 │   ├── analyzers/              #   4 大深度分析器：电源/过孔瓶颈、Stub/锐角拓扑、差分等长、丝印/DRC
+│   ├── fixers/                 #   三档修复规划与 DRC 事务自动回滚引擎
 │   ├── audit-engine.ts         #   统一体检编排器
-│   └── report-formatter.ts     #   Markdown 对比体检报告生成器
+│   └── report-formatter.ts     #   Markdown 体检与修复对比报告生成器
 ├── src/rules/                  # IPC-2221 载流公式、网络与差分对语义识别
 ├── src/analyzers/              # DRC 签名差量引擎（抗 globalIndex 漂移）
-├── src/bridge/                 # 嘉立创 EDA CLI 驱动层（单次 invoke 全量抓板 + 警告头清洗）
-├── src/fixers/                 # [Milestone 3] 三档事务修复：规则写回 / 2D 避障 / DRC 自动回滚
+├── src/bridge/                 # 嘉立创 EDA CLI 驱动层（单次 invoke 抓板 + 事务写入 + 警告头清洗）
+├── examples/                   # 3 组可复现梯度测试样例（基础闭环 / USB 差分 / 密集冲突回滚）
 ├── extension/                  # [Milestone 4] 嘉立创 .eext 扩展插件（SYS_IFrame 面板 + 画布飞屏高亮）
 ├── src/interfaces/             # [Milestone 5] 标准 MCP Server（供多厂商大模型无差别接入）
 └── skill/SKILL.md              # AI Agent 操作 SOP：开卷查规则 + 严格修改红线
@@ -71,13 +72,13 @@ LC-Brain/
 
 ---
 
-## 测试与验收样例规划（3 组梯度样例）
+## 测试与验收样例（3 组可运行梯度样例）
 
-详见 [目标验收表](./ACCEPTANCE.md) 与 [参赛立项书](./docs/PROPOSAL.md)：
+完整复现命令与预期输出见 [examples/README.md](./examples/README.md)，对应 [目标验收表](./ACCEPTANCE.md) 与 [参赛立项书](./docs/PROPOSAL.md)：
 
-1. **样例 1（基础闭环）**：电源走线瓶颈 + 悬空线头 + 丝印压焊盘工程 → 自动检出、写规则并安全修复，二次 DRC 无新增错误。
-2. **样例 2（差分与规则缺失）**：含多组 USB 差分对且规则全为 `"default"` 的真实扩展坞工程 → 自动识别差分对、核算正负线长 Skew、补齐网络类与工艺提示。
-3. **样例 3（异常与回滚边界）**：客户端未打开/焦点非 PCB 的明确报错退出，以及密集区改线冲突触发自动回滚保护。
+1. **[样例 1（基础闭环）](./examples/case1-power-silkscreen/board.snapshot.json)**：电源走线瓶颈 + 悬空线头 + 丝印压焊盘工程 → 自动检出、写规则并安全加粗/避障挪位。
+2. **[样例 2（差分与规则缺失）](./examples/case2-usb-hub-diffpair/board.snapshot.json)**：含多组 USB 差分对且规则全为 `"default"` 的扩展坞工程 → 自动识别差分对、核算正负线长 Skew 并生成规则写回计划。
+3. **[样例 3（异常与回滚边界）](./examples/case3-dense-conflict-rollback/board.snapshot.json)**：客户端未打开/焦点非 PCB 报错退出，以及密集区几何预检拦截（锁定保护 + 事务自动回滚）。
 
 ---
 
@@ -85,8 +86,8 @@ LC-Brain/
 
 - **Milestone 1（已完成）**：项目脚手架、嘉立创工艺知识库、IPC-2221 计算器、网络/差分分类器、DRC 签名差量引擎与 CLI 探测。
 - **Milestone 2（已完成）**：零 Node 依赖纯 TS 内核（`src/core/**`）、2D 计算几何、4 大深度分析引擎、单次 `invoke` 全量抓板与 `lc-brain check` 报告输出。
-- **Milestone 3（2026-12 下旬 ~ 01 上旬）**：`fix` 2D 避障修复 + 事务自动回滚闭环，落地 3 组可复现测试样例。
-- **Milestone 4（2027-01 中旬）**：打包嘉立创 `.eext` 可视化扩展插件（顶部菜单 + 悬浮面板 + 点击画布高亮飞屏）。
+- **Milestone 3（已完成）**：2D 几何净空预检、8 方向丝印避障、三档事务修复（`lc-brain fix` dry-run 与实机 DRC 回滚闭环）及 3 组开箱即用样例工程。
+- **Milestone 4（进行中）**：打包嘉立创 `.eext` 可视化扩展插件（顶部菜单 + 非模态 `SYS_IFrame` 面板 + 点击画布高亮飞屏 + 一键修复/撤销）。
 - **Milestone 5（2027-01 下旬 ~ 02-12）**：封装标准 MCP Server、完成多厂商大模型实测记录、社区试用反馈迭代与演示视频提交。
 
 ## 开源协议

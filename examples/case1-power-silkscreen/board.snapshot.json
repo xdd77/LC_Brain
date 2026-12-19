@@ -1,0 +1,105 @@
+{
+  "capturedAt": "2026-12-19T11:30:00Z",
+  "editorVersion": "4.1.128",
+  "projectName": "Case1-Power-Silkscreen-Loop",
+  "documentUuid": "example-case1-pcb",
+  "lines": [
+    {
+      "primitiveId": "c1_pwr_main",
+      "primitiveType": "Line",
+      "net": "+5V",
+      "layer": 1,
+      "startX": 100,
+      "startY": -100,
+      "endX": 500,
+      "endY": -100,
+      "lineWidth": 30,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c1_pwr_neck",
+      "primitiveType": "Line",
+      "net": "+5V",
+      "layer": 1,
+      "startX": 500,
+      "startY": -100,
+      "endX": 700,
+      "endY": -100,
+      "lineWidth": 8,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c1_cc1_stub",
+      "primitiveType": "Line",
+      "net": "CC1",
+      "layer": 1,
+      "startX": 900,
+      "startY": -400,
+      "endX": 900,
+      "endY": -520,
+      "lineWidth": 10,
+      "primitiveLock": false
+    }
+  ],
+  "arcs": [],
+  "vias": [
+    {
+      "primitiveId": "c1_via_small",
+      "net": "+5V",
+      "x": 700,
+      "y": -100,
+      "holeDiameter": 8,
+      "diameter": 14,
+      "primitiveLock": false
+    }
+  ],
+  "pads": [
+    {
+      "primitiveId": "c1_pad_vbus",
+      "net": "+5V",
+      "layer": 1,
+      "padNumber": "1",
+      "x": 100,
+      "y": -100,
+      "width": 50,
+      "height": 50
+    },
+    {
+      "primitiveId": "c1_pad_u1_1",
+      "net": "SIG1",
+      "layer": 1,
+      "padNumber": "1",
+      "x": 300,
+      "y": -300,
+      "width": 40,
+      "height": 40
+    },
+    {
+      "primitiveId": "c1_pad_cc1",
+      "net": "CC1",
+      "layer": 1,
+      "padNumber": "2",
+      "x": 900,
+      "y": -400,
+      "width": 40,
+      "height": 40
+    }
+  ],
+  "strings": [
+    {
+      "primitiveId": "c1_silk_u1",
+      "text": "U1",
+      "layer": 3,
+      "x": 305,
+      "y": -300,
+      "fontSize": 40,
+      "lineWidth": 6,
+      "alignMode": 5
+    }
+  ],
+  "netRules": [
+    { "type": "net", "name": "+5V", "Track": "default", "Safe Spacing": "default" },
+    { "type": "net", "name": "CC1", "Track": "default", "Safe Spacing": "default" }
+  ],
+  "differentialPairs": []
+}

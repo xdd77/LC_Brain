@@ -1,0 +1,105 @@
+{
+  "capturedAt": "2026-12-19T11:30:00Z",
+  "editorVersion": "4.1.128",
+  "projectName": "Case2-USB-Hub-DiffPair",
+  "documentUuid": "example-case2-pcb",
+  "lines": [
+    {
+      "primitiveId": "c2_pwr_5v",
+      "primitiveType": "Line",
+      "net": "+5V",
+      "layer": 1,
+      "startX": 100,
+      "startY": -100,
+      "endX": 600,
+      "endY": -100,
+      "lineWidth": 30,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c2_dp1",
+      "primitiveType": "Line",
+      "net": "DP1",
+      "layer": 1,
+      "startX": 200,
+      "startY": -300,
+      "endX": 500,
+      "endY": -300,
+      "lineWidth": 10,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c2_dm1",
+      "primitiveType": "Line",
+      "net": "DM1",
+      "layer": 1,
+      "startX": 200,
+      "startY": -316,
+      "endX": 505,
+      "endY": -316,
+      "lineWidth": 10,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c2_dp2_a",
+      "primitiveType": "Line",
+      "net": "DP2",
+      "layer": 1,
+      "startX": 200,
+      "startY": -500,
+      "endX": 400,
+      "endY": -500,
+      "lineWidth": 8,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c2_dp2_b",
+      "primitiveType": "Line",
+      "net": "DP2",
+      "layer": 1,
+      "startX": 400,
+      "startY": -500,
+      "endX": 600,
+      "endY": -500,
+      "lineWidth": 10,
+      "primitiveLock": false
+    },
+    {
+      "primitiveId": "c2_dm2",
+      "primitiveType": "Line",
+      "net": "DM2",
+      "layer": 1,
+      "startX": 200,
+      "startY": -516,
+      "endX": 510,
+      "endY": -516,
+      "lineWidth": 8,
+      "primitiveLock": false
+    }
+  ],
+  "arcs": [],
+  "vias": [],
+  "pads": [
+    { "primitiveId": "c2_p5v_1", "net": "+5V", "layer": 1, "x": 100, "y": -100, "width": 40, "height": 40 },
+    { "primitiveId": "c2_p5v_2", "net": "+5V", "layer": 1, "x": 600, "y": -100, "width": 40, "height": 40 },
+    { "primitiveId": "c2_pdp1_1", "net": "DP1", "layer": 1, "x": 200, "y": -300, "width": 20, "height": 20 },
+    { "primitiveId": "c2_pdp1_2", "net": "DP1", "layer": 1, "x": 500, "y": -300, "width": 20, "height": 20 },
+    { "primitiveId": "c2_pdm1_1", "net": "DM1", "layer": 1, "x": 200, "y": -316, "width": 20, "height": 20 },
+    { "primitiveId": "c2_pdm1_2", "net": "DM1", "layer": 1, "x": 505, "y": -316, "width": 20, "height": 20 },
+    { "primitiveId": "c2_pdp2_1", "net": "DP2", "layer": 1, "x": 200, "y": -500, "width": 20, "height": 20 },
+    { "primitiveId": "c2_pdp2_2", "net": "DP2", "layer": 1, "x": 600, "y": -500, "width": 20, "height": 20 },
+    { "primitiveId": "c2_pdm2_1", "net": "DM2", "layer": 1, "x": 200, "y": -516, "width": 20, "height": 20 },
+    { "primitiveId": "c2_pdm2_2", "net": "DM2", "layer": 1, "x": 510, "y": -516, "width": 20, "height": 20 }
+  ],
+  "strings": [],
+  "netRules": [
+    { "type": "net", "name": "+5V", "Track": "default", "Safe Spacing": "default" },
+    { "type": "net", "name": "DP1", "Track": "default", "Safe Spacing": "default" },
+    { "type": "net", "name": "DM1", "Track": "default", "Safe Spacing": "default" },
+    { "type": "net", "name": "DP2", "Track": "default", "Safe Spacing": "default", "Differential Pair": "default" },
+    { "type": "net", "name": "DM2", "Track": "default", "Safe Spacing": "default", "Differential Pair": "default" }
+  ],
+  "differentialPairs": [
+    { "name": "DP2", "positiveNet": "DP2", "negativeNet": "DM2" }
+  ]
+}
