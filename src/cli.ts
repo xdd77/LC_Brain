@@ -17,10 +17,11 @@ import {
 } from "./core/report-formatter.js";
 import { calcMinTraceWidthMil, type TraceLayerPosition } from "./rules/ipc2221.js";
 import { listInterfaceSpecs, listProcessProfiles } from "./rules/process-db.js";
+import { startMcpStdioServer } from "./mcp/server.js";
 import type { BoardSnapshot, FixExecutionReport, FixLevel } from "./types/pcb.js";
 
 export interface ParsedCliCommand {
-  command: "help" | "rules-list" | "rules-calc" | "doctor" | "check" | "fix";
+  command: "help" | "rules-list" | "rules-calc" | "doctor" | "check" | "fix" | "mcp";
   currentA?: number;
   copperOz?: number;
   tempRiseC?: number;
@@ -36,7 +37,7 @@ export interface ParsedCliCommand {
   apply?: boolean;
 }
 
-const HELP_TEXT = `LC-Brain v0.2.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
+const HELP_TEXT = `LC-Brain v0.3.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
 
 Usage:
   lc-brain <command> [options]
@@ -67,6 +68,7 @@ Commands:
     --temp-rise <C>           Allowed temperature rise in °C (default: 10)
     --layer <external|internal> Layer position (default: external)
   doctor                      Detect local lceda-pro/easyeda-pro CLI and bridge status
+  mcp                         Start standard MCP server over stdio for AI agents
   --help, -h                  Show this help message
 `;
 
@@ -139,6 +141,10 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   const [first, second, ...rest] = argv;
   if (first === "doctor") {
     return { command: "doctor" };
+  }
+
+  if (first === "mcp") {
+    return { command: "mcp" };
   }
 
   if (first === "check") {
@@ -392,6 +398,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return;
     case "fix":
       await handleFix(parsed);
+      return;
+    case "mcp":
+      await startMcpStdioServer();
       return;
   }
 }

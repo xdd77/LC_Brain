@@ -2,25 +2,34 @@
 name: lc-brain
 description: >-
   Rule-as-Code PCB audit and safe transactional fix companion for JLCEDA Pro / EasyEDA Pro.
-  Use when inspecting PCB trace widths, differential pairs, JLC process boundaries, or running
-  safe DRC-verified modifications via LC-Brain CLI / MCP tools.
+  Use when inspecting PCB trace widths, vias, topology stubs/acute angles, differential pairs,
+  silkscreen collisions, JLC process boundaries, or running safe DRC-verified modifications
+  via LC-Brain CLI, .eext plugin, or MCP tools.
 ---
 
 # LC-Brain Hardware Audit & Safe Fix SOP
 
-When assisting a user with PCB review or rule optimization in JLCEDA Pro, **never guess physical formulas or JLC process limits from memory**. Always use LC-Brain's deterministic rules and calculators ("open-book" verification).
+When assisting a user with PCB review or rule optimization in JLCEDA Pro, **never guess physical formulas or JLC process limits from memory**. Always use LC-Brain's deterministic rules, calculators, and MCP tools ("open-book" verification).
 
-## Core Workflow
+## MCP Tools (Stdio: `node dist/cli.js mcp`)
 
-1. **Verify EDA Connection First**:
-   Run `lc-brain doctor` (or check the active PCB session) before proposing board changes. If no client or PCB tab is active, stop and tell the user clearly.
-2. **Consult Process Rules & IPC-2221 Calculator**:
-   - Query available process profiles via `lc-brain rules list` (e.g., `jlc-2layer-free-1oz`, `jlc-4layer-std-1oz`).
-   - Calculate minimum copper trace width via `lc-brain rules calc --current <A> --copper <oz> --temp-rise <C> --layer <external|internal>`.
-3. **Follow the 3-Tier Safety Boundary**:
-   - **Tier 1 (Rule Writeback)**: Creating net classes or differential pair rules is safe and non-destructive.
-   - **Tier 2 (Safe Auto-Fix)**: Only widen traces or nudge silkscreen after geometric clearance checks and under a DRC snapshot + delta-signature verification (`diffDrcViolations`). If any new violation appears, revert immediately.
-   - **Tier 3 (Manual Review Only)**: Never forcibly reroute dense BGA/fanout regions, differential skew serpentines, or split-plane crossings; output exact `primitiveId` and coordinates in `mil`.
-4. **Honest Reporting**:
-   - Analytical impedance numbers are engineering reference estimates, not full-wave EM simulation results.
-   - Never call `save` on a user's project without explicit confirmation.
+1. `lc_brain_list_rules`: Query JLC 2/4/6-layer process limits and high-speed interface specs.
+2. `lc_brain_calc_trace_width`: Exact IPC-2221 minimum copper trace width calculator (`mil` & `mm`).
+3. `lc_brain_audit_pcb`: Run all 4 analyzers (power/via bottleneck, Stub/acute topology, diff-pair length/Skew/rules, silkscreen/default-rules/DRC) on live PCB or offline `snapshotPath`.
+4. `lc_brain_plan_safe_fix`: Compute a 2D-clearance-checked dry-run fix plan (never mutates PCB).
+5. `lc_brain_apply_safe_fix`: Apply live transactional fixes with DRC delta verification & automatic rollback. **Always requires `confirmApply: true`**.
+
+## Mandatory Workflow
+
+1. **Verify EDA Connection & Rules First**:
+   - Use `lc_brain_list_rules` and `lc_brain_calc_trace_width` (or `lc-brain rules list` / `calc`) before stating numeric requirements.
+   - Check live connectivity via `lc-brain doctor` if running CLI commands.
+2. **Audit Before Acting**:
+   - Run `lc_brain_audit_pcb` to get exact bottlenecks, Stubs, Skew, collisions, and `primitiveId` coordinates in `mil`.
+3. **Preview Before Mutating (Hard Redline)**:
+   - **ALWAYS** call `lc_brain_plan_safe_fix` first and present the planned actions plus the 2D-blocked `skipped` items (`limitingObstacleId`) to the user.
+   - Only call `lc_brain_apply_safe_fix` with `confirmApply: true` **after explicit user confirmation**.
+4. **Honest Reporting & Safety**:
+   - Analytical impedance estimates are reference guidelines, not full-wave EM simulations.
+   - Never call `save` on a user's project without explicit instruction.
+   - Never force-route dense fanouts, diff-pair skew serpentines, or split-plane crossings.

@@ -28,6 +28,7 @@ test("parseCliArgs handles help, rules list, rules calc, and doctor", () => {
   assert.equal(parseCliArgs(["--help"]).command, "help");
   assert.equal(parseCliArgs(["rules", "list"]).command, "rules-list");
   assert.equal(parseCliArgs(["doctor"]).command, "doctor");
+  assert.equal(parseCliArgs(["mcp"]).command, "mcp");
 
   const calc = parseCliArgs([
     "rules",
