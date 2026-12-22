@@ -1,4 +1,12 @@
-import type { LayerId, PcbArc, PcbLine, PcbPad, PcbString } from "../../types/pcb.js";
+import type {
+  LayerId,
+  PcbArc,
+  PcbBoardOutline,
+  PcbLine,
+  PcbPad,
+  PcbPoint2D,
+  PcbString,
+} from "../../types/pcb.js";
 
 export interface BoundingBox2D {
   minX: number;
@@ -63,6 +71,205 @@ export function arcLengthMil(
   }
   const radius = chord / (2 * sinHalf);
   return radius * theta;
+}
+
+/**
+ * Sample an arc into `segments + 1` 2D polyline points from start to end.
+ * Positive `arcAngle` sweeps counter-clockwise in standard Cartesian coords (Y-up).
+ */
+export function sampleArcPolyline(
+  arc: Pick<PcbArc, "startX" | "startY" | "endX" | "endY" | "arcAngle">,
+  segments = 6,
+): PcbPoint2D[] {
+  const n = Math.max(1, Math.floor(segments));
+  const dx = arc.endX - arc.startX;
+  const dy = arc.endY - arc.startY;
+  const chord = Math.hypot(dx, dy);
+  const absDeg = Math.abs(arc.arcAngle);
+
+  if (chord <= 1e-6 || !Number.isFinite(absDeg) || absDeg < 1e-3) {
+    return [
+      { x: arc.startX, y: arc.startY },
+      { x: arc.endX, y: arc.endY },
+    ];
+  }
+
+  const clampedDeg = Math.min(absDeg, 359.999);
+  const signedTheta = (Math.sign(arc.arcAngle) * clampedDeg * Math.PI) / 180;
+  const halfTheta = Math.abs(signedTheta) / 2;
+  const tanHalf = Math.tan(halfTheta);
+  if (Math.abs(tanHalf) < 1e-6) {
+    return [
+      { x: arc.startX, y: arc.startY },
+      { x: arc.endX, y: arc.endY },
+    ];
+  }
+
+  const midX = (arc.startX + arc.endX) / 2;
+  const midY = (arc.startY + arc.endY) / 2;
+  // Center offset perpendicular to chord: for CCW (positive angle), center lies to the left for <180° and right for >180°.
+  const hSigned = (chord / (2 * tanHalf)) * Math.sign(signedTheta);
+  const perpX = -dy / chord;
+  const perpY = dx / chord;
+  const cx = midX + hSigned * perpX;
+  const cy = midY + hSigned * perpY;
+
+  const startAngle = Math.atan2(arc.startY - cy, arc.startX - cx);
+  const radius = Math.hypot(arc.startX - cx, arc.startY - cy);
+
+  const pts: PcbPoint2D[] = [{ x: arc.startX, y: arc.startY }];
+  for (let i = 1; i < n; i += 1) {
+    const a = startAngle + (signedTheta * i) / n;
+    pts.push({
+      x: cx + radius * Math.cos(a),
+      y: cy + radius * Math.sin(a),
+    });
+  }
+  pts.push({ x: arc.endX, y: arc.endY });
+  return pts;
+}
+
+/**
+ * Parse a JLCEDA `TPCB_PolygonSourceArray` into ordered 2D polyline points in PCB coordinates.
+ * Handles `'R'` (top-left x,y with bottom edge y-h per JLCEDA `createPolygon` docs), `'CIRCLE'`, `'L'`, `'ARC'`, and `'CARC'`.
+ */
+export function parsePolygonSourceToPoints(source: Array<number | string>): PcbPoint2D[] {
+  if (!Array.isArray(source) || source.length === 0) return [];
+
+  if (source[0] === "R" && source.length >= 5) {
+    const x = Number(source[1]);
+    const y = Number(source[2]);
+    const w = Number(source[3]);
+    const h = Number(source[4]);
+    const rotDeg = Number(source[5] ?? 0);
+    if (![x, y, w, h].every(Number.isFinite)) return [];
+    const corners: PcbPoint2D[] = [
+      { x, y },
+      { x: x + w, y },
+      { x: x + w, y: y - h },
+      { x, y: y - h },
+    ];
+    if (Number.isFinite(rotDeg) && Math.abs(rotDeg) > 1e-6) {
+      const rad = (rotDeg * Math.PI) / 180;
+      const cos = Math.cos(rad);
+      const sin = Math.sin(rad);
+      return corners.map((c) => {
+        const dx = c.x - x;
+        const dy = c.y - y;
+        return {
+          x: x + dx * cos - dy * sin,
+          y: y + dx * sin + dy * cos,
+        };
+      });
+    }
+    return corners;
+  }
+
+  if (source[0] === "CIRCLE" && source.length >= 4) {
+    const cx = Number(source[1]);
+    const cy = Number(source[2]);
+    const r = Number(source[3]);
+    if (![cx, cy, r].every(Number.isFinite) || r <= 0) return [];
+    const segs = 16;
+    const pts: PcbPoint2D[] = [];
+    for (let i = 0; i < segs; i += 1) {
+      const a = (2 * Math.PI * i) / segs;
+      pts.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+    }
+    return pts;
+  }
+
+  const pts: PcbPoint2D[] = [];
+  let i = 0;
+  let mode: "L" | "ARC" | "CARC" = "L";
+
+  while (i < source.length) {
+    const token = source[i];
+    if (typeof token === "string") {
+      if (token === "L" || token === "ARC" || token === "CARC") {
+        mode = token;
+      } else {
+        break;
+      }
+      i += 1;
+      continue;
+    }
+
+    if (mode === "L") {
+      if (i + 1 >= source.length) break;
+      const x = Number(source[i]);
+      const y = Number(source[i + 1]);
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        pts.push({ x, y });
+      }
+      i += 2;
+    } else {
+      // ARC / CARC: arcAngle endX endY (following current start point)
+      if (i + 2 >= source.length) break;
+      const arcAngle = Number(source[i]);
+      const endX = Number(source[i + 1]);
+      const endY = Number(source[i + 2]);
+      const prev = pts[pts.length - 1];
+      if (prev && [arcAngle, endX, endY].every(Number.isFinite)) {
+        const sampled = sampleArcPolyline(
+          { startX: prev.x, startY: prev.y, endX, endY, arcAngle },
+          6,
+        );
+        for (let k = 1; k < sampled.length; k += 1) {
+          pts.push(sampled[k]);
+        }
+      } else if (Number.isFinite(endX) && Number.isFinite(endY)) {
+        pts.push({ x: endX, y: endY });
+      }
+      i += 3;
+      mode = "L";
+    }
+  }
+
+  return pts;
+}
+
+export interface OutlineSegment2D {
+  primitiveId: string;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+/**
+ * Flatten board outline polylines into individual 2D edge segments.
+ */
+export function getBoardOutlineSegments(outlines?: PcbBoardOutline[]): OutlineSegment2D[] {
+  const segs: OutlineSegment2D[] = [];
+  for (const outline of outlines ?? []) {
+    const pts = outline.points;
+    if (!pts || pts.length < 2) continue;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      segs.push({
+        primitiveId: outline.primitiveId,
+        x1: pts[i].x,
+        y1: pts[i].y,
+        x2: pts[i + 1].x,
+        y2: pts[i + 1].y,
+      });
+    }
+    const closed = outline.closed !== false;
+    if (closed && pts.length >= 3) {
+      const first = pts[0];
+      const last = pts[pts.length - 1];
+      if (Math.hypot(first.x - last.x, first.y - last.y) > 1e-4) {
+        segs.push({
+          primitiveId: outline.primitiveId,
+          x1: last.x,
+          y1: last.y,
+          x2: first.x,
+          y2: first.y,
+        });
+      }
+    }
+  }
+  return segs;
 }
 
 export function pointToSegmentDistanceMil(

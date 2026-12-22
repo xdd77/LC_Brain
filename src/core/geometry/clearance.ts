@@ -3,16 +3,22 @@ import {
   type BoundingBox2D,
   boxDistanceMil,
   estimateStringBoundingBox,
+  getBoardOutlineSegments,
   padBoundingBox,
   padMatchesSilkLayer,
   pointToSegmentDistanceMil,
+  sampleArcPolyline,
 } from "./primitives.js";
+
+export interface SafeLineWidthOptions {
+  boardEdgeClearanceMil?: number;
+}
 
 export interface SafeLineWidthResult {
   maxSafeWidthMil: number;
   minEdgeClearanceMil: number;
   limitingObstacleId?: string;
-  limitingObstacleType?: "line" | "arc" | "pad" | "via";
+  limitingObstacleType?: "line" | "arc" | "pad" | "via" | "board_edge";
 }
 
 export interface SafeSilkscreenCandidate {
@@ -172,6 +178,7 @@ export function computeMaxSafeLineWidthMil(
   line: PcbLine,
   snapshot: BoardSnapshot,
   minClearanceMil: number,
+  options?: SafeLineWidthOptions,
 ): SafeLineWidthResult {
   let minAllowedWidth = Number.POSITIVE_INFINITY;
   let minEdgeClearance = Number.POSITIVE_INFINITY;
@@ -218,19 +225,24 @@ export function computeMaxSafeLineWidthMil(
     if (arc.layer !== line.layer) continue;
     if (isSameNonEmptyNet(line.net, arc.net)) continue;
 
-    const segDist = segmentToSegmentDistanceMil(
-      line.startX,
-      line.startY,
-      line.endX,
-      line.endY,
-      arc.startX,
-      arc.startY,
-      arc.endX,
-      arc.endY,
-    );
+    const pts = sampleArcPolyline(arc, 6);
+    let minArcDist = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < pts.length - 1; i += 1) {
+      const d = segmentToSegmentDistanceMil(
+        line.startX,
+        line.startY,
+        line.endX,
+        line.endY,
+        pts[i].x,
+        pts[i].y,
+        pts[i + 1].x,
+        pts[i + 1].y,
+      );
+      if (d < minArcDist) minArcDist = d;
+    }
     const halfArc = Math.max(0, arc.lineWidth) / 2;
-    const allowed = 2 * (segDist - halfArc - minClearanceMil);
-    const currentGap = segDist - halfArc - Math.max(0, line.lineWidth) / 2;
+    const allowed = 2 * (minArcDist - halfArc - minClearanceMil);
+    const currentGap = minArcDist - halfArc - Math.max(0, line.lineWidth) / 2;
     recordCandidate(allowed, currentGap, arc.primitiveId, "arc");
   }
 
@@ -265,6 +277,26 @@ export function computeMaxSafeLineWidthMil(
     const allowed = 2 * (viaCenterDist - viaRadius - minClearanceMil);
     const currentGap = viaCenterDist - viaRadius - Math.max(0, line.lineWidth) / 2;
     recordCandidate(allowed, currentGap, via.primitiveId, "via");
+  }
+
+  const edgeClearance = options?.boardEdgeClearanceMil ?? 0;
+  if (edgeClearance > 0 && snapshot.boardOutline?.length) {
+    const edgeSegs = getBoardOutlineSegments(snapshot.boardOutline);
+    for (const seg of edgeSegs) {
+      const edgeDist = segmentToSegmentDistanceMil(
+        line.startX,
+        line.startY,
+        line.endX,
+        line.endY,
+        seg.x1,
+        seg.y1,
+        seg.x2,
+        seg.y2,
+      );
+      const allowed = 2 * (edgeDist - edgeClearance);
+      const currentGap = edgeDist - Math.max(0, line.lineWidth) / 2;
+      recordCandidate(allowed, currentGap, seg.primitiveId, "board_edge");
+    }
   }
 
   if (!Number.isFinite(minAllowedWidth)) {

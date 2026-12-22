@@ -6,6 +6,7 @@ import type {
   Finding,
   FindingCategory,
   FixTier,
+  HealthGrade,
   Severity,
 } from "../types/pcb.js";
 import { analyzeDfmAndRules } from "./analyzers/dfm-audit.js";
@@ -47,21 +48,41 @@ export function runBoardAudit(
 
   const powerRes = analyzePowerAndProcess(snapshot, profile, options);
   const topoFindings = analyzeTopology(snapshot);
-  const diffRes = analyzeDifferentialPairs(snapshot);
+  const diffRes = analyzeDifferentialPairs(snapshot, profile);
   const dfmFindings = analyzeDfmAndRules(snapshot, profile, options);
 
-  const findings: Finding[] = [
+  const ignoreNets = new Set(
+    (options.ignoreNets ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean),
+  );
+  const ignoreIds = new Set(
+    (options.ignoreFindingIds ?? []).map((id) => id.trim()).filter(Boolean),
+  );
+
+  const rawFindings: Finding[] = [
     ...powerRes.findings,
     ...topoFindings,
     ...diffRes.findings,
     ...dfmFindings,
-  ].sort((a, b) => {
-    const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
-    if (sevDiff !== 0) return sevDiff;
-    const tierDiff = TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
-    if (tierDiff !== 0) return tierDiff;
-    return a.id.localeCompare(b.id);
-  });
+  ];
+
+  let waivedCount = 0;
+  const findings: Finding[] = rawFindings
+    .filter((f) => {
+      const waivedById = ignoreIds.has(f.id);
+      const waivedByNet = Boolean(f.net && ignoreNets.has(f.net.toLowerCase()));
+      if (waivedById || waivedByNet) {
+        waivedCount += 1;
+        return false;
+      }
+      return true;
+    })
+    .sort((a, b) => {
+      const sevDiff = SEVERITY_ORDER[a.severity] - SEVERITY_ORDER[b.severity];
+      if (sevDiff !== 0) return sevDiff;
+      const tierDiff = TIER_ORDER[a.tier] - TIER_ORDER[b.tier];
+      if (tierDiff !== 0) return tierDiff;
+      return a.id.localeCompare(b.id);
+    });
 
   const bySeverity: Record<Severity, number> = { error: 0, warning: 0, info: 0 };
   const byTier: Record<FixTier, number> = {
@@ -84,8 +105,18 @@ export function runBoardAudit(
     byCategory[f.category] += 1;
   }
 
+  const healthScore = Math.max(
+    0,
+    100 - bySeverity.error * 15 - bySeverity.warning * 5 - bySeverity.info * 1,
+  );
+  const healthGrade: HealthGrade =
+    healthScore >= 90 ? "A" : healthScore >= 75 ? "B" : healthScore >= 55 ? "C" : "D";
+
   const summary: AuditSummary = {
     totalFindings: findings.length,
+    healthScore,
+    healthGrade,
+    waivedCount,
     bySeverity,
     byTier,
     byCategory,

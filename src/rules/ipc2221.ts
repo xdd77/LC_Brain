@@ -98,3 +98,44 @@ export function calcMaxCurrentA(input: MaxCurrentInput): number {
   const areaMil2 = widthMil * (copperOz * MIL_PER_OZ_COPPER);
   return k * Math.pow(tempRiseC, IPC_B) * Math.pow(areaMil2, IPC_C);
 }
+
+export interface ViaAmpacityInput {
+  holeDiameterMil: number;
+  platingThicknessMil?: number;
+  tempRiseC?: number;
+}
+
+export interface ViaAmpacityResult {
+  maxCurrentA: number;
+  barrelAreaMil2: number;
+  holeDiameterMil: number;
+  platingThicknessMil: number;
+  tempRiseC: number;
+}
+
+/**
+ * Estimate maximum allowable DC current (A) for a plated through-hole via barrel
+ * using cross-sectional area A = pi * (d + t) * t and the IPC-2221 external curve.
+ * Default plating thickness is 0.8 mil (~20 µm).
+ */
+export function calcViaMaxCurrentA(input: ViaAmpacityInput): ViaAmpacityResult {
+  const holeDiameterMil = input.holeDiameterMil;
+  const platingThicknessMil = input.platingThicknessMil ?? 0.8;
+  const tempRiseC = input.tempRiseC ?? 10.0;
+
+  assertPositive(holeDiameterMil, "holeDiameterMil");
+  assertPositive(platingThicknessMil, "platingThicknessMil");
+  assertPositive(tempRiseC, "tempRiseC");
+
+  const barrelAreaMil2 = Math.PI * (holeDiameterMil + platingThicknessMil) * platingThicknessMil;
+  const maxCurrentA =
+    LAYER_K.external * Math.pow(tempRiseC, IPC_B) * Math.pow(barrelAreaMil2, IPC_C);
+
+  return {
+    maxCurrentA,
+    barrelAreaMil2,
+    holeDiameterMil,
+    platingThicknessMil,
+    tempRiseC,
+  };
+}

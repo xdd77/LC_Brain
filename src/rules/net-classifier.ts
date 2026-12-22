@@ -36,6 +36,12 @@ const POWER_PATTERNS = [
   /^vin[a-z0-9_]*$/i,
   /^vout[a-z0-9_]*$/i,
   /^pwr[a-z0-9_]*$/i,
+  /^sys_\d+v\d*$/i,
+  /^[adp]vdd[a-z0-9_]*$/i,
+  /^p\d+v\d+$/i,
+  /^vsys[a-z0-9_]*$/i,
+  /^vcore[a-z0-9_]*$/i,
+  /^vreg[a-z0-9_]*$/i,
 ];
 
 interface DiffRule {
@@ -79,6 +85,16 @@ const DIFF_PAIR_RULES: DiffRule[] = [
     positiveRegex: /^(.*)CANH(\d*)$/i,
     toNegative: (m) => `${m[1]}CANL${m[2]}`,
     pairName: (m) => `${m[1]}CAN${m[2]}`,
+  },
+  {
+    positiveRegex: /^(.*485[_]?)A(\d*)$/i,
+    toNegative: (m) => `${m[1]}B${m[2]}`,
+    pairName: (m) => `${m[1].replace(/_+$/, "")}${m[2]}`,
+  },
+  {
+    positiveRegex: /^(.*(?:LVDS|MIPI|HDMI|CSI|DSI|PCIE|SATA|ETH)[A-Z0-9_]*)P(\d*)$/i,
+    toNegative: (m) => `${m[1]}N${m[2]}`,
+    pairName: (m) => `${m[1].replace(/_+$/, "")}${m[2]}`,
   },
 ];
 

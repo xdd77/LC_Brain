@@ -7,12 +7,16 @@ import type {
   PcbPad,
   ProcessProfile,
 } from "../../types/pcb.js";
+import { segmentToBoxDistanceMil, segmentToSegmentDistanceMil } from "../geometry/clearance.js";
 import {
   boxDistanceMil,
   estimateStringBoundingBox,
+  getBoardOutlineSegments,
+  isCopperLayer,
   isSilkscreenLayer,
   padBoundingBox,
   padMatchesSilkLayer,
+  pointToSegmentDistanceMil,
 } from "../geometry/primitives.js";
 
 function flattenRuleMap(entries: NetRuleEntry[]): Map<string, NetRuleEntry> {
@@ -134,7 +138,108 @@ export function analyzeDfmAndRules(
     }
   }
 
-  // 3. Native JLCEDA DRC violations
+  // 3. Board-edge copper clearance (V-cut / milling margin)
+  const edgeLimit = profile.minBoardEdgeClearanceMil ?? 0;
+  if (edgeLimit > 0 && snapshot.boardOutline?.length) {
+    const edgeSegs = getBoardOutlineSegments(snapshot.boardOutline);
+    let edgeIdx = 0;
+
+    for (const line of snapshot.lines) {
+      if (!isCopperLayer(line.layer)) continue;
+      let minGap = Number.POSITIVE_INFINITY;
+      let closestEdgeId = "";
+      for (const seg of edgeSegs) {
+        const d = segmentToSegmentDistanceMil(
+          line.startX,
+          line.startY,
+          line.endX,
+          line.endY,
+          seg.x1,
+          seg.y1,
+          seg.x2,
+          seg.y2,
+        );
+        const gap = d - Math.max(0, line.lineWidth) / 2;
+        if (gap < minGap) {
+          minGap = gap;
+          closestEdgeId = seg.primitiveId;
+        }
+      }
+      if (minGap < edgeLimit) {
+        edgeIdx += 1;
+        findings.push({
+          id: `EDGE-CLR-${edgeIdx}`,
+          category: "dfm",
+          severity: minGap < 6 ? "error" : "warning",
+          tier: "manual_review",
+          net: line.net || undefined,
+          primitiveId: line.primitiveId,
+          position: {
+            x: Number(((line.startX + line.endX) / 2).toFixed(2)),
+            y: Number(((line.startY + line.endY) / 2).toFixed(2)),
+          },
+          message: `导线 ${line.primitiveId}（网络 ${line.net || "<未命名>"}）距板框 ${closestEdgeId} 仅 ${Math.max(0, minGap).toFixed(1)} mil（< ${edgeLimit} mil），存在铣边/V-Cut 露铜风险`,
+          recommendation: `建议将导线内缩至距板框 >= ${edgeLimit} mil（0.3 mm），以免分板伤及铜皮。`,
+        });
+      }
+    }
+
+    for (const pad of snapshot.pads) {
+      const pBox = padBoundingBox(pad);
+      let minGap = Number.POSITIVE_INFINITY;
+      let closestEdgeId = "";
+      for (const seg of edgeSegs) {
+        const d = segmentToBoxDistanceMil(seg.x1, seg.y1, seg.x2, seg.y2, pBox);
+        if (d < minGap) {
+          minGap = d;
+          closestEdgeId = seg.primitiveId;
+        }
+      }
+      if (minGap < edgeLimit) {
+        edgeIdx += 1;
+        findings.push({
+          id: `EDGE-CLR-${edgeIdx}`,
+          category: "dfm",
+          severity: minGap < 6 ? "error" : "warning",
+          tier: "manual_review",
+          net: pad.net || undefined,
+          primitiveId: pad.primitiveId,
+          position: { x: Number(pad.x.toFixed(2)), y: Number(pad.y.toFixed(2)) },
+          message: `焊盘 ${pad.padNumber ?? pad.primitiveId}（网络 ${pad.net || "<未命名>"}）距板框 ${closestEdgeId} 仅 ${Math.max(0, minGap).toFixed(1)} mil（< ${edgeLimit} mil），存在板边分板风险`,
+          recommendation: `除非刻意设计的邮票孔/边缘接插件焊盘，否则请内缩至距板框 >= ${edgeLimit} mil。`,
+        });
+      }
+    }
+
+    for (const via of snapshot.vias ?? []) {
+      let minGap = Number.POSITIVE_INFINITY;
+      let closestEdgeId = "";
+      for (const seg of edgeSegs) {
+        const d = pointToSegmentDistanceMil(via.x, via.y, seg.x1, seg.y1, seg.x2, seg.y2);
+        const gap = d - Math.max(0, via.diameter) / 2;
+        if (gap < minGap) {
+          minGap = gap;
+          closestEdgeId = seg.primitiveId;
+        }
+      }
+      if (minGap < edgeLimit) {
+        edgeIdx += 1;
+        findings.push({
+          id: `EDGE-CLR-${edgeIdx}`,
+          category: "dfm",
+          severity: minGap < 6 ? "error" : "warning",
+          tier: "manual_review",
+          net: via.net || undefined,
+          primitiveId: via.primitiveId,
+          position: { x: Number(via.x.toFixed(2)), y: Number(via.y.toFixed(2)) },
+          message: `过孔 ${via.primitiveId}（网络 ${via.net || "<未命名>"}）距板框 ${closestEdgeId} 仅 ${Math.max(0, minGap).toFixed(1)} mil（< ${edgeLimit} mil），存在铣边破孔风险`,
+          recommendation: `建议将过孔移至距板框 >= ${edgeLimit} mil 区域。`,
+        });
+      }
+    }
+  }
+
+  // 4. Native JLCEDA DRC violations
   let drcIdx = 0;
   for (const v of snapshot.drc?.violations ?? []) {
     drcIdx += 1;

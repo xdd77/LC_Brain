@@ -1,9 +1,14 @@
-import { calcMaxCurrentA, calcMinTraceWidthMil } from "../../rules/ipc2221.js";
+import {
+  calcMaxCurrentA,
+  calcMinTraceWidthMil,
+  calcViaMaxCurrentA,
+} from "../../rules/ipc2221.js";
 import { classifyNets } from "../../rules/net-classifier.js";
 import type {
   AuditOptions,
   BoardSnapshot,
   Finding,
+  PcbVia,
   PowerNetMetric,
   ProcessProfile,
 } from "../../types/pcb.js";
@@ -99,7 +104,16 @@ export function analyzePowerAndProcess(
     else segsByNet.set(seg.net, [seg]);
   }
 
+  const viasByNet = new Map<string, PcbVia[]>();
+  for (const via of snapshot.vias ?? []) {
+    if (!via.net) continue;
+    const list = viasByNet.get(via.net);
+    if (list) list.push(via);
+    else viasByNet.set(via.net, [via]);
+  }
+
   let idx = 0;
+  let viaAmpIdx = 0;
 
   for (const item of classified) {
     if (item.category !== "power" && item.category !== "ground") continue;
@@ -165,6 +179,19 @@ export function analyzePowerAndProcess(
         }
       : undefined;
 
+    const netVias = viasByNet.get(item.net) ?? [];
+    const viaCount = netVias.length;
+    let totalViaCurrentA: number | null = null;
+    if (viaCount > 0) {
+      let sumA = 0;
+      for (const v of netVias) {
+        if (v.holeDiameter > 0) {
+          sumA += calcViaMaxCurrentA({ holeDiameterMil: v.holeDiameter, tempRiseC }).maxCurrentA;
+        }
+      }
+      totalViaCurrentA = Number(sumA.toFixed(2));
+    }
+
     powerMetrics.push({
       net: item.net,
       category: item.category,
@@ -179,7 +206,33 @@ export function analyzePowerAndProcess(
       bottleneckLayer: bottleneckSeg?.layer,
       bottleneckPosition: bottleneckPos,
       undersizedCount,
+      viaCount,
+      totalViaCurrentA,
     });
+
+    if (
+      item.category === "power" &&
+      viaCount > 0 &&
+      totalViaCurrentA !== null &&
+      totalViaCurrentA < expectedCurrentA * 0.95
+    ) {
+      viaAmpIdx += 1;
+      const refHoleMil = Math.max(profile.minViaDrillMil, 12);
+      const singleRefA = calcViaMaxCurrentA({ holeDiameterMil: refHoleMil, tempRiseC }).maxCurrentA;
+      const recViaCount = Math.max(viaCount + 1, Math.ceil(expectedCurrentA / singleRefA));
+      const firstVia = netVias[0];
+      findings.push({
+        id: `VIA-AMP-${viaAmpIdx}`,
+        category: "via",
+        severity: "warning",
+        tier: "manual_review",
+        net: item.net,
+        primitiveId: firstVia.primitiveId,
+        position: { x: Number(firstVia.x.toFixed(2)), y: Number(firstVia.y.toFixed(2)) },
+        message: `电源网 ${item.net} 换层过孔载流不足：当前 ${viaCount} 颗过孔总载流估算 ${totalViaCurrentA.toFixed(2)}A，低于设定电流 ${expectedCurrentA}A（${tempRiseC}°C 温升，按 0.8mil 孔壁铜厚估算）`,
+        recommendation: `建议并联至少 ${recViaCount} 颗孔径 >= ${refHoleMil} mil 的换层过孔分流（每颗估算 ${singleRefA.toFixed(2)}A），降低局部温升与寄生电感。`,
+      });
+    }
 
     if (bottleneckSeg) {
       idx += 1;

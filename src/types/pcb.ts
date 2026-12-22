@@ -25,6 +25,7 @@ export interface ProcessProfile {
   minSilkWidthMil: number;
   minSilkHeightMil: number;
   silkToPadClearanceMil: number;
+  minBoardEdgeClearanceMil: number;
   defaultTempRiseC: number;
   stackup?: StackupSpec;
   notes: string;
@@ -186,6 +187,17 @@ export interface DrcResult {
   groups?: DrcGroupCount[];
 }
 
+export interface PcbPoint2D {
+  x: number;
+  y: number;
+}
+
+export interface PcbBoardOutline {
+  primitiveId: string;
+  points: PcbPoint2D[];
+  closed?: boolean;
+}
+
 export interface BoardSnapshot {
   capturedAt: string;
   editorVersion: string;
@@ -197,6 +209,7 @@ export interface BoardSnapshot {
   vias?: PcbVia[];
   pads: PcbPad[];
   strings: PcbString[];
+  boardOutline?: PcbBoardOutline[];
   stackup?: BoardStackup;
   netRules: NetRuleEntry[];
   differentialPairs: DifferentialPairItem[];
@@ -248,6 +261,8 @@ export interface PowerNetMetric {
   bottleneckLayer?: LayerId;
   bottleneckPosition?: DrcPosition;
   undersizedCount: number;
+  viaCount?: number;
+  totalViaCurrentA?: number | null;
 }
 
 export interface DiffPairMetric {
@@ -262,16 +277,26 @@ export interface DiffPairMetric {
   lengthNMil: number;
   skewMil: number;
   observedWidthsMil: number[];
+  observedSpacingMil?: number;
+  estimatedDiffImpedanceOhm?: number;
+  targetDiffImpedanceOhm?: number | null;
 }
 
 export interface AuditOptions {
   profileId?: string;
   powerOverrides?: Record<string, number>;
   tempRiseC?: number;
+  ignoreNets?: string[];
+  ignoreFindingIds?: string[];
 }
+
+export type HealthGrade = "A" | "B" | "C" | "D";
 
 export interface AuditSummary {
   totalFindings: number;
+  healthScore: number;
+  healthGrade: HealthGrade;
+  waivedCount?: number;
   bySeverity: Record<Severity, number>;
   byTier: Record<FixTier, number>;
   byCategory: Record<FindingCategory, number>;

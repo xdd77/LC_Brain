@@ -128,7 +128,9 @@ export function buildFixPlan(
       continue;
     }
 
-    const clearance = computeMaxSafeLineWidthMil(line, snapshot, profile.minClearanceMil);
+    const clearance = computeMaxSafeLineWidthMil(line, snapshot, profile.minClearanceMil, {
+      boardEdgeClearanceMil: profile.minBoardEdgeClearanceMil,
+    });
     const maxSafe = Number.isFinite(clearance.maxSafeWidthMil)
       ? clearance.maxSafeWidthMil
       : desired;

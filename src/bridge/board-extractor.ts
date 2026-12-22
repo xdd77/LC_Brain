@@ -128,6 +128,89 @@ const strings = (rawStrings || []).map((s) => ({
   primitiveLock: Boolean(s.getState_PrimitiveLock()),
 }));
 
+let boardOutline = [];
+try {
+  let rawPolys = [];
+  if (eda.pcb_PrimitivePolyline && eda.pcb_PrimitivePolyline.getAll) {
+    try {
+      rawPolys = (await eda.pcb_PrimitivePolyline.getAll("", 11)) || [];
+    } catch {
+      const allPolys = (await eda.pcb_PrimitivePolyline.getAll()) || [];
+      rawPolys = allPolys.filter((pl) => pl.getState_Layer() === 11);
+    }
+  }
+  const parseOutlineSource = (src) => {
+    if (!Array.isArray(src) || src.length === 0) return [];
+    if (src[0] === "R" && src.length >= 5) {
+      const x = Number(src[1]), y = Number(src[2]), w = Number(src[3]), h = Number(src[4]);
+      const rot = Number(src[5] || 0);
+      const pts = [{ x, y }, { x: x + w, y }, { x: x + w, y: y - h }, { x, y: y - h }];
+      if (Math.abs(rot) > 1e-6) {
+        const rad = (rot * Math.PI) / 180, c = Math.cos(rad), s = Math.sin(rad);
+        return pts.map((p) => ({ x: x + (p.x - x) * c - (p.y - y) * s, y: y + (p.x - x) * s + (p.y - y) * c }));
+      }
+      return pts;
+    }
+    if (src[0] === "CIRCLE" && src.length >= 4) {
+      const cx = Number(src[1]), cy = Number(src[2]), r = Number(src[3]);
+      const out = [];
+      for (let i = 0; i < 16; i += 1) {
+        const a = (2 * Math.PI * i) / 16;
+        out.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+      }
+      return out;
+    }
+    const pts = [];
+    let i = 0, mode = "L";
+    while (i < src.length) {
+      const tok = src[i];
+      if (typeof tok === "string") {
+        if (tok === "L" || tok === "ARC" || tok === "CARC") { mode = tok; i += 1; continue; }
+        break;
+      }
+      if (mode === "L" && i + 1 < src.length) {
+        pts.push({ x: Number(src[i]), y: Number(src[i + 1]) });
+        i += 2;
+      } else if ((mode === "ARC" || mode === "CARC") && i + 2 < src.length) {
+        pts.push({ x: Number(src[i + 1]), y: Number(src[i + 2]) });
+        i += 3;
+        mode = "L";
+      } else {
+        break;
+      }
+    }
+    return pts;
+  };
+  for (const pl of rawPolys) {
+    if (pl.getState_Layer && pl.getState_Layer() !== 11) continue;
+    const poly = pl.getState_Polygon ? pl.getState_Polygon() : null;
+    if (!poly) continue;
+    let points = [];
+    if (poly.discretize) {
+      try {
+        const disc = poly.discretize({ step: 50 });
+        if (Array.isArray(disc) && disc.length >= 2) {
+          points = disc.map((pt) => ({ x: pt.x, y: pt.y }));
+        }
+      } catch {
+        points = [];
+      }
+    }
+    if (points.length < 2 && poly.getSource) {
+      points = parseOutlineSource(poly.getSource());
+    }
+    if (points.length >= 2) {
+      boardOutline.push({
+        primitiveId: pl.getState_PrimitiveId(),
+        points,
+        closed: true,
+      });
+    }
+  }
+} catch {
+  boardOutline = [];
+}
+
 let netRules = [];
 try {
   netRules = (await eda.pcb_Drc.getNetRules()) || [];
@@ -177,6 +260,7 @@ return {
   vias,
   pads,
   strings,
+  boardOutline,
   stackup,
   netRules,
   differentialPairs,

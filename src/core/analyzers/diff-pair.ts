@@ -1,3 +1,7 @@
+import {
+  calcMicrostripDiffImpedance,
+  recommendDiffWidthForTargetOhm,
+} from "../../rules/impedance.js";
 import { detectDifferentialPairCandidates } from "../../rules/net-classifier.js";
 import type {
   BoardSnapshot,
@@ -5,7 +9,10 @@ import type {
   DifferentialPairItem,
   Finding,
   NetRuleEntry,
+  PcbLine,
+  ProcessProfile,
 } from "../../types/pcb.js";
+import { segmentToSegmentDistanceMil } from "../geometry/clearance.js";
 import { arcLengthMil, isCopperLayer, lineLengthMil } from "../geometry/primitives.js";
 import { getInterfaceSpec } from "../knowledge/default-db.js";
 
@@ -17,9 +24,106 @@ function inferInterfaceId(name: string, pos: string, neg: string): string {
   const combined = `${name} ${pos} ${neg}`.toLowerCase();
   if (/(usb3|sstx|ssrx|superspeed)/.test(combined)) return "usb3";
   if (/(eth|rgmii|mdi)/.test(combined)) return "ethernet_100m";
+  if (/(lvds|hdmi|mipi|csi|dsi)/.test(combined)) return "lvds_100";
   if (/can/.test(combined)) return "can";
   if (/(485|rs485)/.test(combined)) return "rs485";
   return "usb2";
+}
+
+interface ResolvedCouplingStackup {
+  topToInner1Mil: number;
+  dielectricEr: number;
+  copperOz: number;
+}
+
+function resolveStackupForImpedance(
+  snapshot: BoardSnapshot,
+  profile?: ProcessProfile,
+): ResolvedCouplingStackup | null {
+  if (profile?.stackup) {
+    return {
+      topToInner1Mil: profile.stackup.topToInner1Mil,
+      dielectricEr: profile.stackup.dielectricEr,
+      copperOz: profile.copperOz > 0 ? profile.copperOz : 1.0,
+    };
+  }
+  const layers = snapshot.stackup?.layers;
+  if (Array.isArray(layers) && layers.length >= 2) {
+    const diel = layers.find(
+      (l) =>
+        typeof l.thickness === "number" &&
+        l.thickness > 0 &&
+        /dielectric|prepreg|core|fr4/i.test(String(l.type ?? l.material ?? "")),
+    );
+    if (diel && typeof diel.thickness === "number") {
+      return {
+        topToInner1Mil: diel.thickness,
+        dielectricEr:
+          typeof diel.dielectricEr === "number" && diel.dielectricEr >= 1
+            ? diel.dielectricEr
+            : 4.4,
+        copperOz: profile?.copperOz && profile.copperOz > 0 ? profile.copperOz : 1.0,
+      };
+    }
+  }
+  return null;
+}
+
+function measureParallelCoupling(
+  posLines: PcbLine[],
+  negLines: PcbLine[],
+): { spacingMil: number; nominalWidthMil: number } | null {
+  let weightedGap = 0;
+  let weightedWidth = 0;
+  let totalWeight = 0;
+
+  for (const p of posLines) {
+    if (!isCopperLayer(p.layer)) continue;
+    const pLen = lineLengthMil(p);
+    if (pLen < 1) continue;
+    const pdx = (p.endX - p.startX) / pLen;
+    const pdy = (p.endY - p.startY) / pLen;
+
+    for (const n of negLines) {
+      if (n.layer !== p.layer) continue;
+      const nLen = lineLengthMil(n);
+      if (nLen < 1) continue;
+      const ndx = (n.endX - n.startX) / nLen;
+      const ndy = (n.endY - n.startY) / nLen;
+
+      // Parallel within ~5 degrees: |cos(theta)| >= 0.996
+      if (Math.abs(pdx * ndx + pdy * ndy) < 0.996) continue;
+
+      // Compute projected overlap along p's unit tangent
+      const t1 = (n.startX - p.startX) * pdx + (n.startY - p.startY) * pdy;
+      const t2 = (n.endX - p.startX) * pdx + (n.endY - p.startY) * pdy;
+      const overlap = Math.min(pLen, Math.max(t1, t2)) - Math.max(0, Math.min(t1, t2));
+      if (overlap < 20) continue;
+
+      const centerDist = segmentToSegmentDistanceMil(
+        p.startX,
+        p.startY,
+        p.endX,
+        p.endY,
+        n.startX,
+        n.startY,
+        n.endX,
+        n.endY,
+      );
+      const edgeGap = centerDist - p.lineWidth / 2 - n.lineWidth / 2;
+      if (edgeGap > 0 && edgeGap <= 50) {
+        weightedGap += edgeGap * overlap;
+        weightedWidth += ((p.lineWidth + n.lineWidth) / 2) * overlap;
+        totalWeight += overlap;
+      }
+    }
+  }
+
+  if (totalWeight <= 0) return null;
+  return {
+    spacingMil: Number((weightedGap / totalWeight).toFixed(2)),
+    nominalWidthMil: Number((weightedWidth / totalWeight).toFixed(2)),
+  };
 }
 
 function flattenNetRules(entries: NetRuleEntry[]): Map<string, NetRuleEntry> {
@@ -64,7 +168,10 @@ function hasExplicitDiffRule(rule: NetRuleEntry | undefined): boolean {
  * - Routed length skew exceeding protocol threshold
  * - Trace width discontinuity within the same pair
  */
-export function analyzeDifferentialPairs(snapshot: BoardSnapshot): {
+export function analyzeDifferentialPairs(
+  snapshot: BoardSnapshot,
+  profile?: ProcessProfile,
+): {
   diffPairMetrics: DiffPairMetric[];
   findings: Finding[];
 } {
@@ -100,6 +207,7 @@ export function analyzeDifferentialPairs(snapshot: BoardSnapshot): {
 
   const lengthByNet = new Map<string, number>();
   const widthsByNet = new Map<string, Set<number>>();
+  const linesByNet = new Map<string, PcbLine[]>();
   const firstAnchorByNet = new Map<string, { primitiveId: string; x: number; y: number }>();
 
   const recordSeg = (
@@ -130,6 +238,11 @@ export function analyzeDifferentialPairs(snapshot: BoardSnapshot): {
   };
 
   for (const l of snapshot.lines) {
+    if (l.net && isCopperLayer(l.layer)) {
+      const list = linesByNet.get(l.net);
+      if (list) list.push(l);
+      else linesByNet.set(l.net, [l]);
+    }
     recordSeg(
       l.net,
       l.layer,
@@ -157,6 +270,7 @@ export function analyzeDifferentialPairs(snapshot: BoardSnapshot): {
   }
 
   const ruleMap = flattenNetRules(snapshot.netRules);
+  const stackupForZ = resolveStackupForImpedance(snapshot, profile);
   let idx = 0;
 
   for (const pair of pairs) {
@@ -181,6 +295,24 @@ export function analyzeDifferentialPairs(snapshot: BoardSnapshot): {
     const anchor =
       firstAnchorByNet.get(pair.positiveNet) ?? firstAnchorByNet.get(pair.negativeNet);
 
+    const coupling = measureParallelCoupling(
+      linesByNet.get(pair.positiveNet) ?? [],
+      linesByNet.get(pair.negativeNet) ?? [],
+    );
+    const observedSpacingMil = coupling?.spacingMil;
+    let estimatedDiffImpedanceOhm: number | undefined;
+    if (coupling && stackupForZ && coupling.nominalWidthMil > 0) {
+      estimatedDiffImpedanceOhm = Number(
+        calcMicrostripDiffImpedance({
+          traceWidthMil: coupling.nominalWidthMil,
+          spacingMil: coupling.spacingMil,
+          dielectricHeightMil: stackupForZ.topToInner1Mil,
+          dielectricEr: stackupForZ.dielectricEr,
+          copperOz: stackupForZ.copperOz,
+        }).differentialOhm.toFixed(1),
+      );
+    }
+
     diffPairMetrics.push({
       name: pair.name,
       positiveNet: pair.positiveNet,
@@ -193,6 +325,9 @@ export function analyzeDifferentialPairs(snapshot: BoardSnapshot): {
       lengthNMil,
       skewMil,
       observedWidthsMil,
+      observedSpacingMil,
+      estimatedDiffImpedanceOhm,
+      targetDiffImpedanceOhm: spec?.targetDiffImpedanceOhm ?? null,
     });
 
     if (!pair.declaredInEda) {
@@ -260,6 +395,38 @@ export function analyzeDifferentialPairs(snapshot: BoardSnapshot): {
         message: `差分对 ${pair.name} 沿途存在多种线宽 [${observedWidthsMil.join(", ")}] mil，可能造成阻抗不连续`,
         recommendation: `核查是否仅在器件引脚扇出区降宽；主干段建议统一线宽。`,
       });
+    }
+
+    if (
+      estimatedDiffImpedanceOhm !== undefined &&
+      stackupForZ &&
+      coupling &&
+      spec?.targetDiffImpedanceOhm != null
+    ) {
+      const tolPct = spec.impedanceTolerancePct ?? 10;
+      const targetOhm = spec.targetDiffImpedanceOhm;
+      const devPct = Math.abs(estimatedDiffImpedanceOhm - targetOhm) / targetOhm * 100;
+      if (devPct > tolPct) {
+        idx += 1;
+        const rec = recommendDiffWidthForTargetOhm({
+          targetDiffOhm: targetOhm,
+          spacingMil: coupling.spacingMil,
+          dielectricHeightMil: stackupForZ.topToInner1Mil,
+          dielectricEr: stackupForZ.dielectricEr,
+          copperOz: stackupForZ.copperOz,
+        });
+        findings.push({
+          id: `DIFF-IMP-${idx}`,
+          category: "diff_pair",
+          severity: "warning",
+          tier: "manual_review",
+          net: pair.positiveNet,
+          primitiveId: anchor?.primitiveId,
+          position: anchor ? { x: anchor.x, y: anchor.y } : undefined,
+          message: `差分对 ${pair.name} 解析估算差分阻抗约 ${estimatedDiffImpedanceOhm}Ω（线宽 ~${coupling.nominalWidthMil} mil / 边缘间距 ~${coupling.spacingMil} mil），偏离 ${spec.name} 目标 ${targetOhm}Ω±${tolPct}%（偏差 ${devPct.toFixed(1)}%）`,
+          recommendation: `解析参考估算：在当前间距 ${coupling.spacingMil} mil 与层叠介质高度 ${stackupForZ.topToInner1Mil} mil (Er=${stackupForZ.dielectricEr}) 下，建议参考线宽约 ${rec.recommendedWidthMil} mil（估算约 ${rec.achievedDiffOhm.toFixed(1)}Ω）；投板前请以板厂阻抗计算为准。`,
+        });
+      }
     }
   }
 
