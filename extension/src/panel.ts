@@ -1,13 +1,19 @@
 import case1Json from "../../examples/case1-power-silkscreen/board.snapshot.json";
+import case2Json from "../../examples/case2-usb-hub-diffpair/board.snapshot.json";
 import case3Json from "../../examples/case3-dense-conflict-rollback/board.snapshot.json";
 import { runBoardAudit } from "../../src/core/audit-engine.js";
 import { buildFixPlan } from "../../src/core/fixers/fix-planner.js";
 import { executeFixPlanTransactional } from "../../src/core/fixers/transaction-executor.js";
 import { listProcessProfiles } from "../../src/core/knowledge/default-db.js";
 import {
+  formatAuditReportHtml,
   formatAuditReportMarkdown,
   formatFixReportMarkdown,
 } from "../../src/core/report-formatter.js";
+import {
+  calcMicrostripDiffImpedance,
+  recommendDiffWidthForTargetOhm,
+} from "../../src/rules/impedance.js";
 import { calcMinTraceWidthMil, type TraceLayerPosition } from "../../src/rules/ipc2221.js";
 import type {
   AuditReport,
@@ -15,6 +21,7 @@ import type {
   FixAction,
   FixActionResult,
   FixExecutionReport,
+  FixLevel,
   FixPlan,
 } from "../../src/types/pcb.js";
 import {
@@ -77,8 +84,10 @@ let currentPlan: FixPlan | null = null;
 let lastFixReport: FixExecutionReport | null = null;
 let lastAppliedBatch: FixActionResult[] = [];
 let currentFilter = "all";
+let currentFixLevel: FixLevel = "safe";
 let isDemoData = false;
 const selectedActionIds = new Set<string>();
+const waivedFindingIds = new Set<string>();
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -116,7 +125,10 @@ function initHeader(): void {
 }
 
 function updateKpis(): void {
+  const scoreCard = byId("kpiScoreCard");
+  scoreCard.classList.remove("grade-a", "grade-b", "grade-c", "grade-d");
   if (!currentAudit || !currentPlan) {
+    byId("kpiScore").textContent = "-";
     byId("kpiTotal").textContent = "-";
     byId("kpiErr").textContent = "-";
     byId("kpiWarn").textContent = "-";
@@ -124,6 +136,9 @@ function updateKpis(): void {
     byId("kpiSkip").textContent = "-";
     return;
   }
+  const { healthScore, healthGrade } = currentAudit.summary;
+  byId("kpiScore").textContent = `${healthScore} · ${healthGrade}`;
+  scoreCard.classList.add(`grade-${healthGrade.toLowerCase()}`);
   byId("kpiTotal").textContent = String(currentAudit.summary.totalFindings);
   byId("kpiErr").textContent = String(currentAudit.summary.bySeverity.error);
   byId("kpiWarn").textContent = String(currentAudit.summary.bySeverity.warning);
@@ -133,6 +148,13 @@ function updateKpis(): void {
 
 function renderFindings(): void {
   const wrap = byId("findingsList");
+  const clearBtn = byId("btnClearWaivers");
+  if (waivedFindingIds.size > 0) {
+    clearBtn.classList.remove("hidden");
+    clearBtn.textContent = `恢复已忽略 (${waivedFindingIds.size})`;
+  } else {
+    clearBtn.classList.add("hidden");
+  }
   if (!currentAudit) {
     wrap.innerHTML = `<div class="empty">尚未运行体检。</div>`;
     return;
@@ -158,6 +180,7 @@ function renderFindings(): void {
       const focusBtn = f.primitiveId
         ? `<button class="sm" data-focus-ids="${escapeHtml(f.primitiveId)}">🎯 定位高亮</button>`
         : "";
+      const waiveBtn = `<button class="sm" data-waive-id="${escapeHtml(f.id)}">忽略</button>`;
       return `
         <div class="card">
           <div class="card-head">
@@ -167,7 +190,7 @@ function renderFindings(): void {
               ${f.net ? `<span>${escapeHtml(f.net)}</span>` : ""}
               ${posText ? `<span>${escapeHtml(posText)}</span>` : ""}
             </div>
-            ${focusBtn}
+            <div class="btn-group">${focusBtn}${waiveBtn}</div>
           </div>
           <div class="card-msg">${escapeHtml(f.message)}</div>
           <div class="card-rec">建议：${escapeHtml(f.recommendation)}</div>
@@ -272,13 +295,14 @@ function renderMetricsTab(): void {
           <td>${m.requiredWidthOuterMil} / ${m.requiredWidthInnerMil}</td>
           <td>${m.minObservedWidthMil ?? "-"}</td>
           <td>${m.maxSafeCurrentA !== null ? `${m.maxSafeCurrentA}A` : "-"}</td>
+          <td>${m.viaCount ? `${m.viaCount}颗/${m.totalViaCurrentA ?? "-"}A` : "-"}</td>
           <td>${m.undersizedCount > 0 ? `⚠️ ${m.undersizedCount}段` : "✅"}</td>
         </tr>`,
       )
       .join("");
     pWrap.innerHTML = `
       <table>
-        <thead><tr><th>网络</th><th>设定电流</th><th>外/内要求(mil)</th><th>最窄(mil)</th><th>瓶颈载流</th><th>状态</th></tr></thead>
+        <thead><tr><th>网络</th><th>电流</th><th>外/内要求(mil)</th><th>最窄</th><th>瓶颈载流</th><th>过孔(数/载流)</th><th>状态</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     `;
@@ -288,8 +312,14 @@ function renderMetricsTab(): void {
     dWrap.innerHTML = `<div class="empty">未发现已注册或可自动配对的差分网络。</div>`;
   } else {
     const rows = currentAudit.diffPairMetrics
-      .map(
-        (dp) => `
+      .map((dp) => {
+        const impText =
+          dp.estimatedDiffImpedanceOhm !== undefined
+            ? `${dp.observedSpacingMil ?? "-"} / ~${dp.estimatedDiffImpedanceOhm}Ω`
+            : dp.observedSpacingMil !== undefined
+              ? `${dp.observedSpacingMil} / -`
+              : "-";
+        return `
         <tr>
           <td>${escapeHtml(dp.name)}</td>
           <td>${escapeHtml(dp.positiveNet)}/${escapeHtml(dp.negativeNet)}</td>
@@ -297,12 +327,13 @@ function renderMetricsTab(): void {
           <td>${dp.hasRuleConfigured ? "✅" : "default"}</td>
           <td>${dp.lengthPMil}/${dp.lengthNMil}</td>
           <td>${dp.skewMil}${dp.maxSkewMil ? ` / ≤${dp.maxSkewMil}` : ""}</td>
-        </tr>`,
-      )
+          <td>${escapeHtml(impText)}</td>
+        </tr>`;
+      })
       .join("");
     dWrap.innerHTML = `
       <table>
-        <thead><tr><th>差分对</th><th>P/N 网络</th><th>注册</th><th>规则</th><th>线长(mil)</th><th>Skew</th></tr></thead>
+        <thead><tr><th>差分对</th><th>P/N 网络</th><th>注册</th><th>规则</th><th>线长(mil)</th><th>Skew</th><th>间距/阻抗</th></tr></thead>
         <tbody>${rows}</tbody>
       </table>
     `;
@@ -313,10 +344,12 @@ function renderReport(): void {
   const pre = byId("mdPreview");
   const copyBtn = byId<HTMLButtonElement>("btnCopyMd");
   const dlBtn = byId<HTMLButtonElement>("btnDownloadMd");
+  const htmlBtn = byId<HTMLButtonElement>("btnDownloadHtml");
   if (!currentAudit) {
     pre.textContent = "运行体检后将在此生成完整可归档报告。";
     copyBtn.disabled = true;
     dlBtn.disabled = true;
+    htmlBtn.disabled = true;
     return;
   }
   const md = lastFixReport
@@ -325,6 +358,7 @@ function renderReport(): void {
   pre.textContent = md;
   copyBtn.disabled = false;
   dlBtn.disabled = false;
+  htmlBtn.disabled = false;
 }
 
 function renderAll(): void {
@@ -335,13 +369,24 @@ function renderAll(): void {
   renderReport();
 }
 
-function applySnapshotAnalysis(snapshot: BoardSnapshot, demoMode: boolean): void {
+function applySnapshotAnalysis(
+  snapshot: BoardSnapshot,
+  demoMode: boolean,
+  resetWaivers = false,
+): void {
+  if (resetWaivers) {
+    waivedFindingIds.clear();
+  }
   isDemoData = demoMode;
   currentSnapshot = snapshot;
   const profileId = byId<HTMLSelectElement>("profileSelect").value;
   const powerOverrides = parsePowerInput(byId<HTMLInputElement>("powerInput").value);
-  currentAudit = runBoardAudit(snapshot, { profileId, powerOverrides });
-  currentPlan = buildFixPlan(snapshot, currentAudit, { level: "safe" });
+  currentAudit = runBoardAudit(snapshot, {
+    profileId,
+    powerOverrides,
+    ignoreFindingIds: waivedFindingIds.size > 0 ? Array.from(waivedFindingIds) : undefined,
+  });
+  currentPlan = buildFixPlan(snapshot, currentAudit, { level: currentFixLevel });
   selectedActionIds.clear();
   for (const a of currentPlan.actions) {
     selectedActionIds.add(a.id);
@@ -351,7 +396,7 @@ function applySnapshotAnalysis(snapshot: BoardSnapshot, demoMode: boolean): void
   byId("boardMeta").textContent = `${snapshot.projectName ?? snapshot.documentUuid} · ${snapshot.lines.length} 线 / ${snapshot.pads.length} 焊盘`;
   renderAll();
   setStatus(
-    `${demoMode ? "[演示快照] " : ""}体检完成：共 ${currentAudit.summary.totalFindings} 项隐患，生成 ${currentPlan.actions.length} 项安全修复计划，拦截 ${currentPlan.skipped.length} 项高风险图元。`,
+    `${demoMode ? "[演示/离线] " : ""}体检完成：评分 ${currentAudit.summary.healthScore}/100 (${currentAudit.summary.healthGrade}) · 共 ${currentAudit.summary.totalFindings} 项隐患，修复计划 ${currentPlan.actions.length} 项，几何拦截 ${currentPlan.skipped.length} 项。`,
     currentAudit.summary.bySeverity.error > 0 ? "normal" : "ok",
   );
 }
@@ -464,24 +509,114 @@ function updateCalc(): void {
   }
 }
 
+function updateImpedanceCalc(): void {
+  const out = byId("impOutput");
+  try {
+    const traceWidthMil = Number(byId<HTMLInputElement>("impW").value);
+    const spacingMil = Number(byId<HTMLInputElement>("impS").value);
+    const dielectricHeightMil = Number(byId<HTMLInputElement>("impH").value);
+    const dielectricEr = Number(byId<HTMLInputElement>("impEr").value);
+    const targetRaw = byId<HTMLInputElement>("impTarget").value.trim();
+    const res = calcMicrostripDiffImpedance({
+      traceWidthMil,
+      spacingMil,
+      dielectricHeightMil,
+      dielectricEr,
+      copperOz: 1.0,
+    });
+    let text = `单端 Z0 ≈ ${res.singleEndedOhm.toFixed(1)}Ω ｜ 差分 Zdiff ≈ ${res.differentialOhm.toFixed(1)}Ω ｜ 有效介电常数 Er_eff ≈ ${res.effectiveEr.toFixed(2)}`;
+    if (targetRaw) {
+      const targetDiffOhm = Number(targetRaw);
+      if (Number.isFinite(targetDiffOhm) && targetDiffOhm > 0) {
+        const rec = recommendDiffWidthForTargetOhm({
+          targetDiffOhm,
+          spacingMil,
+          dielectricHeightMil,
+          dielectricEr,
+          copperOz: 1.0,
+        });
+        text += ` ｜ 目标 ${targetDiffOhm}Ω 推荐线宽 ≈ ${rec.recommendedWidthMil} mil（≈${rec.achievedDiffOhm.toFixed(1)}Ω）`;
+      }
+    }
+    out.textContent = `${text}（解析公式参考估算，非全波 EM 仿真）`;
+  } catch (err) {
+    out.textContent = `输入有误：${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 function bindEvents(): void {
   byId("btnAudit").addEventListener("click", () => void runLiveAudit());
   byId("btnDemo1").addEventListener("click", () => {
     try {
-      applySnapshotAnalysis(case1Json as unknown as BoardSnapshot, true);
+      applySnapshotAnalysis(case1Json as unknown as BoardSnapshot, true, true);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : String(err), "err");
+    }
+  });
+  byId("btnDemo2").addEventListener("click", () => {
+    try {
+      byId<HTMLSelectElement>("profileSelect").value = "jlc-4layer-std-1oz";
+      applySnapshotAnalysis(case2Json as unknown as BoardSnapshot, true, true);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }
   });
   byId("btnDemo3").addEventListener("click", () => {
     try {
-      applySnapshotAnalysis(case3Json as unknown as BoardSnapshot, true);
+      applySnapshotAnalysis(case3Json as unknown as BoardSnapshot, true, true);
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }
   });
+  byId("btnImportSnapshot").addEventListener("click", () => {
+    byId<HTMLInputElement>("fileSnapshotInput").click();
+  });
+  byId<HTMLInputElement>("fileSnapshotInput").addEventListener("change", async (ev) => {
+    const input = ev.target as HTMLInputElement;
+    const file = input.files?.[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as BoardSnapshot;
+      if (!parsed || !Array.isArray(parsed.lines) || !Array.isArray(parsed.pads)) {
+        throw new Error("无效的 BoardSnapshot JSON（缺少 lines 或 pads 数组）。");
+      }
+      applySnapshotAnalysis(parsed, true, true);
+    } catch (err) {
+      setStatus(`导入快照失败：${err instanceof Error ? err.message : String(err)}`, "err");
+    } finally {
+      input.value = "";
+    }
+  });
   byId("btnApplyFix").addEventListener("click", () => void handleApplySelectedFixes());
   byId("btnUndoFix").addEventListener("click", () => void handleUndoLastBatch());
+
+  byId<HTMLSelectElement>("fixLevelSelect").addEventListener("change", (ev) => {
+    currentFixLevel = (ev.target as HTMLSelectElement).value as FixLevel;
+    if (currentSnapshot && currentAudit) {
+      currentPlan = buildFixPlan(currentSnapshot, currentAudit, { level: currentFixLevel });
+      selectedActionIds.clear();
+      for (const a of currentPlan.actions) selectedActionIds.add(a.id);
+      updateKpis();
+      renderFixTab();
+    }
+  });
+  byId("btnSelectAllFixes").addEventListener("click", () => {
+    if (!currentPlan) return;
+    for (const a of currentPlan.actions) selectedActionIds.add(a.id);
+    renderFixTab();
+  });
+  byId("btnSelectNoneFixes").addEventListener("click", () => {
+    selectedActionIds.clear();
+    renderFixTab();
+  });
+
+  byId("btnClearWaivers").addEventListener("click", () => {
+    waivedFindingIds.clear();
+    if (currentSnapshot) {
+      applySnapshotAnalysis(currentSnapshot, isDemoData, false);
+    }
+  });
 
   byId("profileSelect").addEventListener("change", () => {
     if (currentSnapshot) {
@@ -514,6 +649,14 @@ function bindEvents(): void {
   });
 
   document.addEventListener("click", (ev) => {
+    const waiveBtn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-waive-id]");
+    if (waiveBtn?.dataset.waiveId) {
+      waivedFindingIds.add(waiveBtn.dataset.waiveId);
+      if (currentSnapshot) {
+        applySnapshotAnalysis(currentSnapshot, isDemoData, false);
+      }
+      return;
+    }
     const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-focus-ids]");
     if (!btn || !btn.dataset.focusIds) return;
     const ids = btn.dataset.focusIds.split(",");
@@ -539,6 +682,20 @@ function bindEvents(): void {
     byId(id).addEventListener("change", updateCalc);
   });
 
+  ["impW", "impS", "impH", "impEr", "impTarget"].forEach((id) => {
+    byId(id).addEventListener("input", updateImpedanceCalc);
+    byId(id).addEventListener("change", updateImpedanceCalc);
+  });
+
+  byId("btnPresetJlc4L").addEventListener("click", () => {
+    byId<HTMLInputElement>("impW").value = "10";
+    byId<HTMLInputElement>("impS").value = "6";
+    byId<HTMLInputElement>("impH").value = "8.28";
+    byId<HTMLInputElement>("impEr").value = "4.4";
+    byId<HTMLInputElement>("impTarget").value = "90";
+    updateImpedanceCalc();
+  });
+
   byId("btnCopyMd").addEventListener("click", async () => {
     const text = byId("mdPreview").textContent ?? "";
     try {
@@ -559,8 +716,22 @@ function bindEvents(): void {
     a.click();
     URL.revokeObjectURL(url);
   });
+
+  byId("btnDownloadHtml").addEventListener("click", () => {
+    if (!currentAudit) return;
+    const html = formatAuditReportHtml(currentAudit, lastFixReport ?? undefined);
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "lc-brain-audit-report.html";
+    a.click();
+    URL.revokeObjectURL(url);
+    setStatus("已导出可打印 HTML5 报告 lc-brain-audit-report.html。", "ok");
+  });
 }
 
 initHeader();
 bindEvents();
 updateCalc();
+updateImpedanceCalc();

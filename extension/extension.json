@@ -2,8 +2,8 @@
   "name": "lc-brain",
   "uuid": "a7c4b9e21f834d6c9a5e2b7d4c18f031",
   "displayName": "LC-Brain 智能规则体检与事务修板",
-  "description": "面向嘉立创 EDA 专业版的 Rule-as-Code 规则推导、4 大深度硬件分析（电源/过孔瓶颈、Stub/锐角拓扑、差分长度与 Skew、丝印碰撞与 DRC 聚合金）、2D 几何避障安全修复与 DRC 事务自动回滚工作台。",
-  "version": "0.3.0",
+  "description": "面向嘉立创 EDA 专业版的 Rule-as-Code 规则推导、深度硬件分析（电源/过孔载流瓶颈、Stub/锐角拓扑、差分长度/Skew/解析阻抗、板边间距/丝印碰撞与 DRC 聚合）、2D 几何避障安全修复与 DRC 事务自动回滚工作台。",
+  "version": "0.4.0",
   "publisher": "xdd77",
   "engines": {
     "eda": "^3.2.0"

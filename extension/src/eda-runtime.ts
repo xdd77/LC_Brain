@@ -2,6 +2,7 @@ import type {
   BoardMutationAdapter,
   SilkscreenModifyPayload,
 } from "../../src/core/fixers/transaction-executor.js";
+import { parsePolygonSourceToPoints } from "../../src/core/geometry/primitives.ts";
 import type {
   BoardSnapshot,
   BoardStackup,
@@ -10,8 +11,10 @@ import type {
   FixActionResult,
   NetRuleEntry,
   PcbArc,
+  PcbBoardOutline,
   PcbLine,
   PcbPad,
+  PcbPoint2D,
   PcbString,
   PcbVia,
   RgbaColor,
@@ -88,6 +91,17 @@ export interface EdaStringObject {
   getState_PrimitiveLock(): boolean;
 }
 
+export interface EdaPolygonObject {
+  getSource?(): Array<number | string>;
+  discretize?(options?: { step?: number }): Array<{ x: number; y: number }>;
+}
+
+export interface EdaPolylineObject {
+  getState_PrimitiveId(): string;
+  getState_Layer(): number;
+  getState_Polygon(): EdaPolygonObject | undefined;
+}
+
 export interface EdaHostApi {
   sys_Environment?: {
     getEditorCurrentVersion(): string;
@@ -132,6 +146,9 @@ export interface EdaHostApi {
     getAll(): Promise<EdaStringObject[]>;
     get(id: string): Promise<EdaStringObject | undefined>;
     modify(id: string, property: SilkscreenModifyPayload): Promise<EdaStringObject | undefined>;
+  };
+  pcb_PrimitivePolyline?: {
+    getAll(net?: string, layer?: number, primitiveLock?: boolean): Promise<EdaPolylineObject[]>;
   };
   pcb_Layer?: {
     getStackup(): Promise<BoardStackup | undefined>;
@@ -356,6 +373,47 @@ export async function extractLiveBoardSnapshotInEda(
     primitiveLock: Boolean(s.getState_PrimitiveLock()),
   }));
 
+  let boardOutline: PcbBoardOutline[] = [];
+  if (eda.pcb_PrimitivePolyline?.getAll) {
+    try {
+      let rawPolys: EdaPolylineObject[] = [];
+      try {
+        rawPolys = (await eda.pcb_PrimitivePolyline.getAll("", 11)) ?? [];
+      } catch {
+        const allPolys = (await eda.pcb_PrimitivePolyline.getAll()) ?? [];
+        rawPolys = allPolys.filter((pl) => pl.getState_Layer() === 11);
+      }
+      for (const pl of rawPolys) {
+        if (pl.getState_Layer() !== 11) continue;
+        const poly = pl.getState_Polygon();
+        if (!poly) continue;
+        let points: PcbPoint2D[] = [];
+        if (poly.discretize) {
+          try {
+            const disc = poly.discretize({ step: 50 });
+            if (Array.isArray(disc) && disc.length >= 2) {
+              points = disc.map((pt) => ({ x: pt.x, y: pt.y }));
+            }
+          } catch {
+            points = [];
+          }
+        }
+        if (points.length < 2 && poly.getSource) {
+          points = parsePolygonSourceToPoints(poly.getSource());
+        }
+        if (points.length >= 2) {
+          boardOutline.push({
+            primitiveId: pl.getState_PrimitiveId(),
+            points,
+            closed: true,
+          });
+        }
+      }
+    } catch {
+      boardOutline = [];
+    }
+  }
+
   let netRules: NetRuleEntry[] = [];
   try {
     netRules = (await eda.pcb_Drc.getNetRules()) ?? [];
@@ -407,6 +465,7 @@ export async function extractLiveBoardSnapshotInEda(
     vias,
     pads,
     strings,
+    boardOutline,
     stackup,
     netRules,
     differentialPairs,

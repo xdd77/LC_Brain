@@ -137,6 +137,7 @@
     button.sm { padding: 3px 7px; font-size: 11px; }
     .demo-bar {
       display: flex;
+      flex-wrap: wrap;
       gap: 6px;
       align-items: center;
       margin-top: 6px;
@@ -159,7 +160,7 @@
     .status-bar.err { color: #fda4af; }
     .kpis {
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(6, 1fr);
       gap: 6px;
       padding: 8px 12px;
       background: var(--bg);
@@ -183,6 +184,15 @@
     .kpi.warn .kpi-val { color: var(--amber); }
     .kpi.safe .kpi-val { color: var(--green); }
     .kpi.block .kpi-val { color: var(--accent); }
+    .kpi.score .kpi-val { color: var(--text); }
+    .kpi.grade-a { border-color: rgba(16, 185, 129, 0.55); }
+    .kpi.grade-a .kpi-val { color: #34d399; }
+    .kpi.grade-b { border-color: rgba(56, 189, 248, 0.55); }
+    .kpi.grade-b .kpi-val { color: #38bdf8; }
+    .kpi.grade-c { border-color: rgba(245, 158, 11, 0.55); }
+    .kpi.grade-c .kpi-val { color: #fbbf24; }
+    .kpi.grade-d { border-color: rgba(244, 63, 94, 0.55); }
+    .kpi.grade-d .kpi-val { color: #fb7185; }
     .tabs {
       display: flex;
       background: var(--surface);
@@ -319,6 +329,17 @@
       gap: 6px;
       margin-bottom: 8px;
     }
+    .calc-grid-5 {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 6px;
+      margin-bottom: 8px;
+    }
+    .btn-group {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+    }
     .calc-field label {
       display: block;
       font-size: 10.5px;
@@ -374,7 +395,7 @@
         <div class="brand">
           <span class="brand-dot"></span>
           <span>LC-Brain 智能体检与修板</span>
-          <span class="version-tag">v0.3.0</span>
+          <span class="version-tag">v0.4.0</span>
         </div>
         <span id="connPill" class="conn-pill offline">检测宿主中...</span>
       </div>
@@ -386,7 +407,10 @@
       <div class="demo-bar">
         <span>演示快照：</span>
         <button id="btnDemo1" class="sm">样例 1：电源+丝印</button>
+        <button id="btnDemo2" class="sm">样例 2：USB 多差分</button>
         <button id="btnDemo3" class="sm">样例 3：密集避障拦截</button>
+        <button id="btnImportSnapshot" class="sm">📂 导入快照 JSON</button>
+        <input id="fileSnapshotInput" type="file" accept=".json,application/json" class="hidden" />
       </div>
     </div>
 
@@ -396,6 +420,7 @@
     </div>
 
     <div class="kpis">
+      <div id="kpiScoreCard" class="kpi score"><div id="kpiScore" class="kpi-val">-</div><div class="kpi-label">健康评分</div></div>
       <div class="kpi"><div id="kpiTotal" class="kpi-val">-</div><div class="kpi-label">总隐患</div></div>
       <div class="kpi err"><div id="kpiErr" class="kpi-val">-</div><div class="kpi-label">严重</div></div>
       <div class="kpi warn"><div id="kpiWarn" class="kpi-val">-</div><div class="kpi-label">警告</div></div>
@@ -419,13 +444,20 @@
           <button class="chip" data-filter="rule_writeback">可写规则</button>
           <button class="chip" data-filter="safe_autofix">可自动修</button>
           <button class="chip" data-filter="manual_review">人工复核</button>
+          <button id="btnClearWaivers" class="chip hidden" type="button">恢复已忽略 (0)</button>
         </div>
         <div id="findingsList"><div class="empty">尚未运行体检。</div></div>
       </div>
 
       <div id="tab-fix" class="hidden">
         <div class="action-bar">
-          <button id="btnApplyFix" class="success" disabled>应用已选修复（带 DRC 自动回滚）</button>
+          <select id="fixLevelSelect" title="修复级别" style="width:auto;min-width:160px;">
+            <option value="safe">一档写规则 + 二档安全修复</option>
+            <option value="rules">仅一档写规则（零图形改动）</option>
+          </select>
+          <button id="btnSelectAllFixes" class="sm" type="button">全选</button>
+          <button id="btnSelectNoneFixes" class="sm" type="button">全不选</button>
+          <button id="btnApplyFix" class="success" disabled>应用已选修复（DRC 自动回滚）</button>
           <button id="btnUndoFix" class="warn" disabled>↩️ 一键撤销上次修复</button>
         </div>
         <div id="execLog" class="exec-log hidden"></div>
@@ -468,9 +500,38 @@
         <div id="calcOutput" class="calc-out"></div>
 
         <div class="section-title">
-          <span>Markdown 体检/修复报告</span>
+          <span>微带线差分阻抗参考估算器（解析公式）</span>
+          <button id="btnPresetJlc4L" class="sm" type="button">一键填入 JLC04161H-7628</button>
+        </div>
+        <div class="calc-grid-5">
+          <div class="calc-field">
+            <label for="impW">线宽 W (mil)</label>
+            <input id="impW" type="number" step="0.5" min="2" value="10" />
+          </div>
+          <div class="calc-field">
+            <label for="impS">边沿间距 S (mil)</label>
+            <input id="impS" type="number" step="0.5" min="2" value="6" />
+          </div>
+          <div class="calc-field">
+            <label for="impH">介质高 H (mil)</label>
+            <input id="impH" type="number" step="0.1" min="1" value="8.28" />
+          </div>
+          <div class="calc-field">
+            <label for="impEr">介电常数 Er</label>
+            <input id="impEr" type="number" step="0.1" min="1" value="4.4" />
+          </div>
+          <div class="calc-field">
+            <label for="impTarget">目标 Zdiff (Ω)</label>
+            <input id="impTarget" type="number" step="5" min="40" value="90" />
+          </div>
+        </div>
+        <div id="impOutput" class="calc-out"></div>
+
+        <div class="section-title">
+          <span>体检与修复报告导出</span>
           <button id="btnCopyMd" class="sm" disabled>复制 Markdown</button>
           <button id="btnDownloadMd" class="sm" disabled>导出 .md</button>
+          <button id="btnDownloadHtml" class="sm" disabled>导出 .html (可打印)</button>
         </div>
         <pre id="mdPreview" class="md-preview">运行体检后将在此生成完整可归档报告。</pre>
       </div>

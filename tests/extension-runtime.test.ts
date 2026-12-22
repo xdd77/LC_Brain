@@ -110,6 +110,20 @@ function createMockEdaHost() {
         return silkObj;
       },
     },
+    pcb_PrimitivePolyline: {
+      getAll: async (_net, layer) => {
+        if (layer !== undefined && layer !== 11) return [];
+        return [
+          {
+            getState_PrimitiveId: () => "mock_outline",
+            getState_Layer: () => 11,
+            getState_Polygon: () => ({
+              getSource: () => ["R", 0, 1000, 1000, 1000, 0, 0],
+            }),
+          },
+        ];
+      },
+    },
     pcb_Drc: {
       getNetRules: async () => [
         { type: "net", name: "+5V", Track: "default", "Safe Spacing": "default" },
@@ -144,6 +158,8 @@ test("eda-runtime extracts snapshot, supports dual-object focus, applies fixes, 
   assert.equal(snapshot.projectName, "MockBoard");
   assert.equal(snapshot.lines.length, 1);
   assert.equal(snapshot.pads[0].width, 40);
+  assert.equal(snapshot.boardOutline?.length, 1);
+  assert.equal(snapshot.boardOutline?.[0].points.length, 4);
 
   // Dual-object conflict focus
   const focusRes = await focusPrimitivesInEda(host, ["c3_congested_line", "c3_neighbor_pad"]);

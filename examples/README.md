@@ -25,11 +25,11 @@
 - **预设问题**：`DP1/DM1` 未在 EDA 注册差分对、`DP2/DM2` 存在 `90 mil` 等长 Skew（超 `50 mil` 阈值）及 `8/10 mil` 线宽跳变、所有规则均停留在 `"default"`。
 - **运行命令**：
   ```bash
-  node dist/cli.js check --snapshot examples/case2-usb-hub-diffpair/board.snapshot.json --profile jlc-2layer-free-1oz
+  node dist/cli.js check --snapshot examples/case2-usb-hub-diffpair/board.snapshot.json --profile jlc-4layer-std-1oz
   node dist/cli.js fix --snapshot examples/case2-usb-hub-diffpair/board.snapshot.json --level rules
   ```
 - **预期输出**：
-  - `check` 输出完整差分对长度与 Skew 对比表，精准识别未注册 `DP1`、`DP2` Skew 与线宽跳变；
+  - `check` 输出完整差分对长度、Skew、实测耦合间距与解析差分阻抗估算表，精准识别未注册 `DP1`、`DP2` Skew 与线宽跳变；
   - `fix --level rules` 仅做一档规则写回（注册 `DP1` 差分对 + 建立 `LC_BRAIN_POWER`），零图形扰动。
 
 ---

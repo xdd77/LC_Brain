@@ -1,0 +1,42 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck core & extension
+        run: npm run typecheck
+
+      - name: Build CLI, MCP & .eext extension
+        run: npm run build:all
+
+      - name: Run unit and integration tests
+        run: npm test
+
+      - name: Run deterministic MCP benchmark self-test
+        run: npm run benchmark:mock
+
+      - name: Upload packaged .eext extension
+        uses: actions/upload-artifact@v4
+        with:
+          name: lc-brain-eext
+          path: build/dist/lc-brain_v*.eext
+          if-no-files-found: error

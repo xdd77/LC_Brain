@@ -4,7 +4,7 @@ import {
   resolveEdaGlobal,
 } from "./eda-runtime.js";
 
-const EXTENSION_VERSION = "0.3.0";
+const EXTENSION_VERSION = "0.4.0";
 const WORKBENCH_IFRAME_ID = "lc-brain-workbench";
 
 export function activate(): void {
@@ -58,7 +58,7 @@ export function about(): void {
       "面向嘉立创 EDA 专业版的 Rule-as-Code 规则推导与事务式安全修板插件。",
       "",
       "核心特性：",
-      "• 4 大深度分析：电源/过孔载流瓶颈、Stub/锐角拓扑、差分长度与 Skew、丝印碰撞与 DRC 聚合",
+      "• 深度分析：电源/过孔载流瓶颈、Stub/锐角拓扑、差分长度/Skew/解析阻抗、板边间距/丝印碰撞与 DRC 聚合",
       "• 2D 几何避障预检 + 双对象冲突高亮定位（同时选中瓶颈线与限制障碍物）",
       "• 三档安全修板 + DRC 增量签名自动回滚 + 一键批量撤销（绝不自动保存工程）",
       "",
