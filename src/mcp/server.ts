@@ -11,8 +11,16 @@ import {
   formatAuditReportMarkdown,
   formatFixReportMarkdown,
 } from "../core/report-formatter.js";
+import {
+  calcMicrostripDiffImpedance,
+  recommendDiffWidthForTargetOhm,
+} from "../rules/impedance.js";
 import { calcMinTraceWidthMil } from "../rules/ipc2221.js";
-import { listInterfaceSpecs, listProcessProfiles } from "../rules/process-db.js";
+import {
+  getProcessProfile,
+  listInterfaceSpecs,
+  listProcessProfiles,
+} from "../rules/process-db.js";
 import type { BoardSnapshot } from "../types/pcb.js";
 
 const NO_OP_ADAPTER = {
@@ -51,7 +59,7 @@ async function loadSnapshot(options: {
 export function createLcBrainMcpServer(): McpServer {
   const server = new McpServer({
     name: "lc-brain",
-    version: "0.3.0",
+    version: "0.4.0",
   });
 
   server.tool(
@@ -102,24 +110,130 @@ export function createLcBrainMcpServer(): McpServer {
   );
 
   server.tool(
-    "lc_brain_audit_pcb",
-    "运行 4 大深度硬件分析（电源/过孔载流瓶颈、Stub/锐角拓扑、差分长度与 Skew、丝印碰撞与默认规则/DRC 聚合），返回结构化汇总与 Markdown 报告。",
+    "lc_brain_calc_diff_impedance",
+    "按 Hammerstad-Jensen + IPC-2141 解析公式估算外层微带线单端阻抗 Z0 与边沿耦合差分阻抗 Zdiff（仅作工程参考估算，不替代全波 EM 仿真）。",
     {
-      profileId: z.string().optional().describe("工艺档位 ID，如 jlc-2layer-free-1oz / jlc-4layer-std-1oz"),
-      powerOverrides: z.record(z.string(), z.number().positive()).optional().describe("关键网络电流覆盖，如 { '+5V': 2.0 }"),
-      tempRiseC: z.number().positive().optional().describe("允许温升 °C"),
-      snapshotPath: z.string().optional().describe("离线 BoardSnapshot JSON 路径；留空则读取当前打开的嘉立创 EDA PCB"),
-      includeDrc: z.boolean().optional().describe("实机模式下是否调用 official checkDetailed()，默认 true"),
+      traceWidthMil: z.number().positive().describe("单根走线宽度（mil）"),
+      spacingMil: z.number().positive().describe("差分对边沿到边沿间距（mil）"),
+      dielectricHeightMil: z.number().positive().optional().describe("走线至参考地平面介质厚度（mil）；若提供 profileId 可自动读取"),
+      dielectricEr: z.number().min(1).optional().describe("介质相对介电常数 Er（默认 4.4）"),
+      copperOz: z.number().positive().optional().describe("铜厚（oz/ft^2，默认 1.0）"),
+      profileId: z.string().optional().describe("可选工艺档位 ID，如 jlc-4layer-std-1oz"),
+      targetDiffOhm: z.number().positive().optional().describe("可选目标差分阻抗（Ω），传入时反推建议参考线宽"),
     },
-    async ({ profileId, powerOverrides, tempRiseC, snapshotPath, includeDrc }) => {
+    async ({
+      traceWidthMil,
+      spacingMil,
+      dielectricHeightMil,
+      dielectricEr,
+      copperOz,
+      profileId,
+      targetDiffOhm,
+    }) => {
       try {
-        const snapshot = await loadSnapshot({ snapshotPath, includeDrc });
-        const report = runBoardAudit(snapshot, { profileId, powerOverrides, tempRiseC });
+        const profile = profileId ? getProcessProfile(profileId) : undefined;
+        if (profileId && !profile) {
+          return {
+            isError: true,
+            content: [{ type: "text", text: `未知工艺档位 "${profileId}"` }],
+          };
+        }
+        const heightMil = dielectricHeightMil ?? profile?.stackup?.topToInner1Mil;
+        if (heightMil === undefined) {
+          return {
+            isError: true,
+            content: [
+              {
+                type: "text",
+                text: "缺少介质厚度参数：请传入 dielectricHeightMil 或指定含层叠参数的 profileId（如 jlc-4layer-std-1oz）。",
+              },
+            ],
+          };
+        }
+        const er = dielectricEr ?? profile?.stackup?.dielectricEr ?? 4.4;
+        const oz = copperOz ?? profile?.copperOz ?? 1.0;
+
+        const res = calcMicrostripDiffImpedance({
+          traceWidthMil,
+          spacingMil,
+          dielectricHeightMil: heightMil,
+          dielectricEr: er,
+          copperOz: oz,
+        });
+        const rec =
+          targetDiffOhm !== undefined
+            ? recommendDiffWidthForTargetOhm({
+                targetDiffOhm,
+                spacingMil,
+                dielectricHeightMil: heightMil,
+                dielectricEr: er,
+                copperOz: oz,
+              })
+            : undefined;
+
         return {
           content: [
             {
               type: "text",
-              text: `${JSON.stringify({ summary: report.summary, profileId: report.profile.id }, null, 2)}\n\n${formatAuditReportMarkdown(report)}`,
+              text: JSON.stringify(
+                {
+                  singleEndedOhm: Number(res.singleEndedOhm.toFixed(2)),
+                  differentialOhm: Number(res.differentialOhm.toFixed(2)),
+                  effectiveEr: Number(res.effectiveEr.toFixed(3)),
+                  effectiveWidthMil: Number(res.effectiveWidthMil.toFixed(2)),
+                  modelName: res.modelName,
+                  disclaimer: res.disclaimer,
+                  ...(rec
+                    ? {
+                        recommendation: {
+                          targetDiffOhm: rec.targetDiffOhm,
+                          recommendedWidthMil: rec.recommendedWidthMil,
+                          achievedDiffOhm: Number(rec.achievedDiffOhm.toFixed(2)),
+                          withinBounds: rec.withinBounds,
+                        },
+                      }
+                    : {}),
+                },
+                null,
+                2,
+              ),
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "lc_brain_audit_pcb",
+    "运行深度硬件分析（电源/过孔载流瓶颈、Stub/锐角拓扑、差分长度/Skew/解析阻抗、板边间距/丝印碰撞与默认规则/DRC 聚合），返回健康评分与 Markdown 报告。",
+    {
+      profileId: z.string().optional().describe("工艺档位 ID，如 jlc-2layer-free-1oz / jlc-4layer-std-1oz"),
+      powerOverrides: z.record(z.string(), z.number().positive()).optional().describe("关键网络电流覆盖，如 { '+5V': 2.0 }"),
+      tempRiseC: z.number().positive().optional().describe("允许温升 °C"),
+      ignoreNets: z.array(z.string()).optional().describe("需要忽略告警的网络名列表"),
+      snapshotPath: z.string().optional().describe("离线 BoardSnapshot JSON 路径；留空则读取当前打开的嘉立创 EDA PCB"),
+      includeDrc: z.boolean().optional().describe("实机模式下是否调用 official checkDetailed()，默认 true"),
+    },
+    async ({ profileId, powerOverrides, tempRiseC, ignoreNets, snapshotPath, includeDrc }) => {
+      try {
+        const snapshot = await loadSnapshot({ snapshotPath, includeDrc });
+        const report = runBoardAudit(snapshot, {
+          profileId,
+          powerOverrides,
+          tempRiseC,
+          ignoreNets,
+        });
+        return {
+          content: [
+            {
+              type: "text",
+              text: `${JSON.stringify({ summary: report.summary, healthScore: report.summary.healthScore, healthGrade: report.summary.healthGrade, profileId: report.profile.id }, null, 2)}\n\n${formatAuditReportMarkdown(report)}`,
             },
           ],
         };
@@ -140,13 +254,19 @@ export function createLcBrainMcpServer(): McpServer {
       profileId: z.string().optional().describe("工艺档位 ID"),
       powerOverrides: z.record(z.string(), z.number().positive()).optional().describe("关键网络电流覆盖"),
       tempRiseC: z.number().positive().optional().describe("允许温升 °C"),
+      ignoreNets: z.array(z.string()).optional().describe("需要忽略告警的网络名列表"),
       snapshotPath: z.string().optional().describe("离线 BoardSnapshot JSON 路径；留空则读取当前打开的嘉立创 EDA PCB"),
       includeDrc: z.boolean().optional().describe("实机模式下是否执行 DRC"),
     },
-    async ({ level, profileId, powerOverrides, tempRiseC, snapshotPath, includeDrc }) => {
+    async ({ level, profileId, powerOverrides, tempRiseC, ignoreNets, snapshotPath, includeDrc }) => {
       try {
         const snapshot = await loadSnapshot({ snapshotPath, includeDrc });
-        const audit = runBoardAudit(snapshot, { profileId, powerOverrides, tempRiseC });
+        const audit = runBoardAudit(snapshot, {
+          profileId,
+          powerOverrides,
+          tempRiseC,
+          ignoreNets,
+        });
         const plan = buildFixPlan(snapshot, audit, { level: level ?? "safe" });
         const report = await executeFixPlanTransactional(plan, NO_OP_ADAPTER, { dryRun: true });
         return {

@@ -2,7 +2,15 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { DEFAULT_JLC_KNOWLEDGE_BASE } from "../dist/core/knowledge/default-db.js";
-import { calcMaxCurrentA, calcMinTraceWidthMil } from "../dist/rules/ipc2221.js";
+import {
+  calcMicrostripDiffImpedance,
+  recommendDiffWidthForTargetOhm,
+} from "../dist/rules/impedance.js";
+import {
+  calcMaxCurrentA,
+  calcMinTraceWidthMil,
+  calcViaMaxCurrentA,
+} from "../dist/rules/ipc2221.js";
 import { getInterfaceSpec, getProcessProfile, listProcessProfiles } from "../dist/rules/process-db.js";
 
 test("IPC-2221 external 1A 1oz 10C matches standard reference (~11.8 mil)", () => {
@@ -46,4 +54,45 @@ test("JLC process knowledge base loads profiles and interfaces", () => {
 test("DEFAULT_JLC_KNOWLEDGE_BASE stays in lockstep with knowledge/jlc-process.json", () => {
   const jsonText = readFileSync(new URL("../knowledge/jlc-process.json", import.meta.url), "utf-8");
   assert.deepEqual(DEFAULT_JLC_KNOWLEDGE_BASE, JSON.parse(jsonText));
+});
+
+test("calcViaMaxCurrentA computes positive barrel ampacity increasing with drill size", () => {
+  const v8 = calcViaMaxCurrentA({ holeDiameterMil: 8, tempRiseC: 10 });
+  const v12 = calcViaMaxCurrentA({ holeDiameterMil: 12, tempRiseC: 10 });
+  assert.ok(v8.maxCurrentA > 0.5 && v8.maxCurrentA < 3.0, `got ${v8.maxCurrentA}`);
+  assert.ok(v12.maxCurrentA > v8.maxCurrentA);
+  assert.throws(() => calcViaMaxCurrentA({ holeDiameterMil: 0 }), RangeError);
+});
+
+test("calcMicrostripDiffImpedance estimates JLC04161H-7628 USB diff pair and recommends width", () => {
+  const res = calcMicrostripDiffImpedance({
+    traceWidthMil: 10,
+    spacingMil: 6,
+    dielectricHeightMil: 8.28,
+    dielectricEr: 4.4,
+    copperOz: 1.0,
+  });
+  assert.ok(res.differentialOhm > 80 && res.differentialOhm < 98, `got ${res.differentialOhm}`);
+  assert.ok(res.singleEndedOhm > 40 && res.singleEndedOhm < 65, `got ${res.singleEndedOhm}`);
+  assert.match(res.disclaimer, /不替代全波电磁场仿真/);
+
+  const rec = recommendDiffWidthForTargetOhm({
+    targetDiffOhm: 90,
+    spacingMil: 6,
+    dielectricHeightMil: 8.28,
+    dielectricEr: 4.4,
+    copperOz: 1.0,
+  });
+  assert.equal(rec.withinBounds, true);
+  assert.ok(Math.abs(rec.achievedDiffOhm - 90) < 2.0, `got ${rec.achievedDiffOhm}`);
+  assert.throws(
+    () =>
+      calcMicrostripDiffImpedance({
+        traceWidthMil: 10,
+        spacingMil: 6,
+        dielectricHeightMil: 8.28,
+        dielectricEr: 0.5,
+      }),
+    RangeError,
+  );
 });

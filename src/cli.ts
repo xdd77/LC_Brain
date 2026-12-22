@@ -1,10 +1,17 @@
 #!/usr/bin/env node
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
+import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { extractBoardSnapshot } from "./bridge/board-extractor.js";
 import { detectCliExecutable, listSessions, runDoctor } from "./bridge/cli-runner.js";
 import { executeFixPlanLive } from "./bridge/fix-executor.js";
+import {
+  DEFAULT_CONFIG_FILENAME,
+  DEFAULT_PROJECT_CONFIG_TEMPLATE,
+  loadProjectConfig,
+  mergeAuditOptions,
+} from "./config/project-config.js";
 import { runBoardAudit } from "./core/audit-engine.js";
 import { buildFixPlan } from "./core/fixers/fix-planner.js";
 import {
@@ -12,22 +19,47 @@ import {
   executeFixPlanTransactional,
 } from "./core/fixers/transaction-executor.js";
 import {
+  formatAuditReportHtml,
   formatAuditReportMarkdown,
   formatFixReportMarkdown,
 } from "./core/report-formatter.js";
+import {
+  calcMicrostripDiffImpedance,
+  recommendDiffWidthForTargetOhm,
+} from "./rules/impedance.js";
 import { calcMinTraceWidthMil, type TraceLayerPosition } from "./rules/ipc2221.js";
-import { listInterfaceSpecs, listProcessProfiles } from "./rules/process-db.js";
+import {
+  getProcessProfile,
+  listInterfaceSpecs,
+  listProcessProfiles,
+} from "./rules/process-db.js";
 import { startMcpStdioServer } from "./mcp/server.js";
 import type { BoardSnapshot, FixExecutionReport, FixLevel } from "./types/pcb.js";
 
 export interface ParsedCliCommand {
-  command: "help" | "rules-list" | "rules-calc" | "doctor" | "check" | "fix" | "mcp";
+  command:
+    | "help"
+    | "init"
+    | "rules-list"
+    | "rules-calc"
+    | "rules-impedance"
+    | "doctor"
+    | "check"
+    | "fix"
+    | "mcp";
   currentA?: number;
   copperOz?: number;
   tempRiseC?: number;
   layer?: TraceLayerPosition;
+  widthMil?: number;
+  spacingMil?: number;
+  heightMil?: number;
+  er?: number;
+  targetOhm?: number;
   profileId?: string;
   powerOverrides?: Record<string, number>;
+  configPath?: string;
+  ignoreNets?: string[];
   snapshotPath?: string;
   saveSnapshotPath?: string;
   outPath?: string;
@@ -35,21 +67,25 @@ export interface ParsedCliCommand {
   json?: boolean;
   level?: FixLevel;
   apply?: boolean;
+  force?: boolean;
 }
 
-const HELP_TEXT = `LC-Brain v0.3.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
+const HELP_TEXT = `LC-Brain v0.4.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
 
 Usage:
   lc-brain <command> [options]
 
 Commands:
+  init [--force]              Create a starter .lc-brain.json project configuration
   check [options]             Run full read-only PCB audit on active JLCEDA board or snapshot
     --profile <id>            Process profile id (default: jlc-2layer-free-1oz)
     --power <NET=A,...>       Override expected rail currents (e.g. +5V=2.0,VBAT=3.0)
     --temp-rise <C>           Allowed temperature rise in °C
+    --config <path>           Load config JSON instead of auto-discovered .lc-brain.json
+    --ignore-net <N1,N2>      Waive findings on specified nets
     --snapshot <path>         Audit an offline BoardSnapshot JSON file instead of live EDA
     --save-snapshot <path>    Save extracted BoardSnapshot JSON to file
-    --out <path>              Write report (Markdown or JSON) to file
+    --out <path>              Write report (Markdown, HTML if .html, or JSON) to file
     --no-drc                  Skip running live pcb_Drc.checkDetailed()
     --json                    Print AuditReport as JSON instead of Markdown
   fix [options]               Plan (dry-run default) or apply safe transactional PCB fixes
@@ -58,6 +94,8 @@ Commands:
     --profile <id>            Process profile id (default: jlc-2layer-free-1oz)
     --power <NET=A,...>       Override expected rail currents
     --temp-rise <C>           Allowed temperature rise in °C
+    --config <path>           Load config JSON instead of auto-discovered .lc-brain.json
+    --ignore-net <N1,N2>      Waive findings on specified nets
     --snapshot <path>         Preview fix plan offline from BoardSnapshot JSON (dry-run only)
     --out <path>              Write FixExecutionReport (Markdown or JSON) to file
     --json                    Print FixExecutionReport as JSON instead of Markdown
@@ -67,6 +105,14 @@ Commands:
     --copper <oz>             Copper weight in oz/ft^2 (default: 1)
     --temp-rise <C>           Allowed temperature rise in °C (default: 10)
     --layer <external|internal> Layer position (default: external)
+  rules impedance [options]   Estimate analytical microstrip differential impedance (Zdiff)
+    --width <mil>             Single trace width in mil
+    --spacing <mil>           Edge-to-edge coupling spacing in mil
+    --height <mil>            Dielectric height to reference plane in mil
+    --er <val>                Dielectric constant Er (default: 4.4)
+    --copper <oz>             Copper weight in oz/ft^2 (default: 1)
+    --profile <id>            Use JLC profile stackup defaults (e.g. jlc-4layer-std-1oz)
+    --target <ohm>            Optional target Zdiff (ohm) to recommend trace width
   doctor                      Detect local lceda-pro/easyeda-pro CLI and bridge status
   mcp                         Start standard MCP server over stdio for AI agents
   --help, -h                  Show this help message
@@ -107,6 +153,8 @@ function parseBoardCommonFlags(args: string[]): Omit<ParsedCliCommand, "command"
   const profileId = readFlagValue(args, "--profile");
   const rawPower = readFlagValue(args, "--power");
   const rawTemp = readFlagValue(args, "--temp-rise");
+  const configPath = readFlagValue(args, "--config");
+  const rawIgnoreNet = readFlagValue(args, "--ignore-net");
   const snapshotPath = readFlagValue(args, "--snapshot");
   const saveSnapshotPath = readFlagValue(args, "--save-snapshot");
   const outPath = readFlagValue(args, "--out");
@@ -121,6 +169,13 @@ function parseBoardCommonFlags(args: string[]): Omit<ParsedCliCommand, "command"
     }
   }
 
+  const ignoreNets = rawIgnoreNet
+    ? rawIgnoreNet
+        .split(",")
+        .map((n) => n.trim())
+        .filter(Boolean)
+    : undefined;
+
   return {
     profileId,
     powerOverrides: rawPower ? parsePowerOverrides(rawPower) : undefined,
@@ -130,6 +185,8 @@ function parseBoardCommonFlags(args: string[]): Omit<ParsedCliCommand, "command"
     outPath,
     includeDrc,
     json,
+    ...(configPath !== undefined ? { configPath } : {}),
+    ...(ignoreNets && ignoreNets.length > 0 ? { ignoreNets } : {}),
   };
 }
 
@@ -145,6 +202,13 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
 
   if (first === "mcp") {
     return { command: "mcp" };
+  }
+
+  if (first === "init") {
+    return {
+      command: "init",
+      force: argv.includes("--force"),
+    };
   }
 
   if (first === "check") {
@@ -200,6 +264,33 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
       copperOz: rawCopper !== undefined ? Number(rawCopper) : 1.0,
       tempRiseC: rawTemp !== undefined ? Number(rawTemp) : 10.0,
       layer: rawLayer,
+    };
+  }
+
+  if (first === "rules" && second === "impedance") {
+    const rawWidth = readFlagValue(rest, "--width");
+    const rawSpacing = readFlagValue(rest, "--spacing");
+    if (!rawWidth) {
+      throw new Error("Missing required flag: --width <mil>");
+    }
+    if (!rawSpacing) {
+      throw new Error("Missing required flag: --spacing <mil>");
+    }
+    const rawHeight = readFlagValue(rest, "--height");
+    const rawEr = readFlagValue(rest, "--er");
+    const rawCopper = readFlagValue(rest, "--copper");
+    const profileId = readFlagValue(rest, "--profile");
+    const rawTarget = readFlagValue(rest, "--target");
+
+    return {
+      command: "rules-impedance",
+      widthMil: Number(rawWidth),
+      spacingMil: Number(rawSpacing),
+      ...(rawHeight !== undefined ? { heightMil: Number(rawHeight) } : {}),
+      ...(rawEr !== undefined ? { er: Number(rawEr) } : {}),
+      ...(rawCopper !== undefined ? { copperOz: Number(rawCopper) } : {}),
+      ...(profileId !== undefined ? { profileId } : {}),
+      ...(rawTarget !== undefined ? { targetOhm: Number(rawTarget) } : {}),
     };
   }
 
@@ -306,22 +397,111 @@ async function loadSnapshotOrLive(parsed: ParsedCliCommand): Promise<BoardSnapsh
   return snapshot;
 }
 
+async function handleInit(parsed: ParsedCliCommand): Promise<void> {
+  const target = resolve(process.cwd(), DEFAULT_CONFIG_FILENAME);
+  if (existsSync(target) && !parsed.force) {
+    throw new Error(`${DEFAULT_CONFIG_FILENAME} 已存在（如需覆盖请追加 --force）。`);
+  }
+  await writeFile(
+    target,
+    `${JSON.stringify(DEFAULT_PROJECT_CONFIG_TEMPLATE, null, 2)}\n`,
+    "utf-8",
+  );
+  console.log(`已生成示例配置文件：${target}`);
+}
+
+function handleRulesImpedance(parsed: ParsedCliCommand): void {
+  const profile = parsed.profileId ? getProcessProfile(parsed.profileId) : undefined;
+  if (parsed.profileId && !profile) {
+    throw new Error(`Unknown process profile "${parsed.profileId}".`);
+  }
+  const dielectricHeightMil = parsed.heightMil ?? profile?.stackup?.topToInner1Mil;
+  if (dielectricHeightMil === undefined) {
+    throw new Error(
+      "Missing dielectric height: specify --height <mil> or --profile jlc-4layer-std-1oz.",
+    );
+  }
+  const dielectricEr = parsed.er ?? profile?.stackup?.dielectricEr ?? 4.4;
+  const copperOz = parsed.copperOz ?? profile?.copperOz ?? 1.0;
+
+  const res = calcMicrostripDiffImpedance({
+    traceWidthMil: parsed.widthMil!,
+    spacingMil: parsed.spacingMil!,
+    dielectricHeightMil,
+    dielectricEr,
+    copperOz,
+  });
+
+  const recommendation =
+    parsed.targetOhm !== undefined
+      ? recommendDiffWidthForTargetOhm({
+          targetDiffOhm: parsed.targetOhm,
+          spacingMil: parsed.spacingMil!,
+          dielectricHeightMil,
+          dielectricEr,
+          copperOz,
+        })
+      : undefined;
+
+  console.log(
+    JSON.stringify(
+      {
+        input: {
+          traceWidthMil: res.traceWidthMil,
+          spacingMil: res.spacingMil,
+          dielectricHeightMil: res.dielectricHeightMil,
+          dielectricEr: res.dielectricEr,
+          copperOz: res.copperOz,
+          profileId: parsed.profileId ?? null,
+        },
+        result: {
+          singleEndedOhm: Number(res.singleEndedOhm.toFixed(2)),
+          differentialOhm: Number(res.differentialOhm.toFixed(2)),
+          effectiveEr: Number(res.effectiveEr.toFixed(3)),
+          effectiveWidthMil: Number(res.effectiveWidthMil.toFixed(2)),
+          modelName: res.modelName,
+          disclaimer: res.disclaimer,
+        },
+        ...(recommendation
+          ? {
+              recommendation: {
+                targetDiffOhm: recommendation.targetDiffOhm,
+                recommendedWidthMil: recommendation.recommendedWidthMil,
+                achievedDiffOhm: Number(recommendation.achievedDiffOhm.toFixed(2)),
+                withinBounds: recommendation.withinBounds,
+              },
+            }
+          : {}),
+      },
+      null,
+      2,
+    ),
+  );
+}
+
 async function handleCheck(parsed: ParsedCliCommand): Promise<void> {
-  const snapshot = await loadSnapshotOrLive(parsed);
-  const report = runBoardAudit(snapshot, {
+  const loadedCfg = await loadProjectConfig(process.cwd(), parsed.configPath);
+  const auditOpts = mergeAuditOptions(loadedCfg?.config, {
     profileId: parsed.profileId,
     powerOverrides: parsed.powerOverrides,
     tempRiseC: parsed.tempRiseC,
+    ignoreNets: parsed.ignoreNets,
   });
+  const snapshot = await loadSnapshotOrLive(parsed);
+  const report = runBoardAudit(snapshot, auditOpts);
 
+  const isHtmlOut =
+    !parsed.json && Boolean(parsed.outPath && parsed.outPath.toLowerCase().endsWith(".html"));
   const output = parsed.json
     ? JSON.stringify(report, null, 2)
-    : formatAuditReportMarkdown(report);
+    : isHtmlOut
+      ? formatAuditReportHtml(report)
+      : formatAuditReportMarkdown(report);
 
   if (parsed.outPath) {
     await writeFile(parsed.outPath, output, "utf-8");
     console.log(
-      `体检完成：共检出 ${report.summary.totalFindings} 项（严重 ${report.summary.bySeverity.error}，警告 ${report.summary.bySeverity.warning}），报告已写入 ${parsed.outPath}`,
+      `体检完成：健康评分 ${report.summary.healthScore}/100 (${report.summary.healthGrade}) · 共检出 ${report.summary.totalFindings} 项（严重 ${report.summary.bySeverity.error}，警告 ${report.summary.bySeverity.warning}），报告已写入 ${parsed.outPath}`,
     );
   } else {
     console.log(output);
@@ -347,12 +527,15 @@ const DRY_RUN_ADAPTER: BoardMutationAdapter = {
 };
 
 async function handleFix(parsed: ParsedCliCommand): Promise<void> {
-  const snapshot = await loadSnapshotOrLive(parsed);
-  const auditReport = runBoardAudit(snapshot, {
+  const loadedCfg = await loadProjectConfig(process.cwd(), parsed.configPath);
+  const auditOpts = mergeAuditOptions(loadedCfg?.config, {
     profileId: parsed.profileId,
     powerOverrides: parsed.powerOverrides,
     tempRiseC: parsed.tempRiseC,
+    ignoreNets: parsed.ignoreNets,
   });
+  const snapshot = await loadSnapshotOrLive(parsed);
+  const auditReport = runBoardAudit(snapshot, auditOpts);
   const plan = buildFixPlan(snapshot, auditReport, {
     level: parsed.level ?? "safe",
   });
@@ -384,11 +567,17 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
     case "help":
       console.log(HELP_TEXT);
       return;
+    case "init":
+      await handleInit(parsed);
+      return;
     case "rules-list":
       handleRulesList();
       return;
     case "rules-calc":
       handleRulesCalc(parsed);
+      return;
+    case "rules-impedance":
+      handleRulesImpedance(parsed);
       return;
     case "doctor":
       await handleDoctor();

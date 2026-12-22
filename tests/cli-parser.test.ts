@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import { buildExtractBoardScript } from "../dist/bridge/board-extractor.js";
 import { extractJsonEnvelope } from "../dist/bridge/cli-runner.js";
 import { buildExecuteFixScript } from "../dist/bridge/fix-executor.js";
 import { parseCliArgs, parsePowerOverrides } from "../dist/cli.js";
+import { loadProjectConfig, mergeAuditOptions } from "../dist/config/project-config.js";
 
 test("extractJsonEnvelope strips JLCEDA [WARNING] preamble and extracts JSON", () => {
   const raw = [
@@ -87,10 +91,11 @@ test("parseCliArgs handles check flags and power overrides", () => {
   assert.throws(() => parsePowerOverrides("+5V=-1"), /positive number/);
 });
 
-test("buildExtractBoardScript embeds includeDrc setting and PCB document check", () => {
+test("buildExtractBoardScript embeds includeDrc setting, boardOutline, and PCB document check", () => {
   const scriptWithDrc = buildExtractBoardScript({ includeDrc: true });
   assert.match(scriptWithDrc, /documentType !== 3/);
   assert.match(scriptWithDrc, /checkDetailed/);
+  assert.match(scriptWithDrc, /pcb_PrimitivePolyline/);
   assert.match(scriptWithDrc, /if \(true\)/);
 
   const scriptNoDrc = buildExtractBoardScript({ includeDrc: false });
@@ -150,4 +155,62 @@ test("buildExecuteFixScript includes DRC check, rollback, and never calls save()
   assert.match(script, /checkDetailed/);
   assert.match(script, /rolled_back/);
   assert.equal(/\.save\s*\(/.test(script), false);
+});
+
+test("parseCliArgs supports init, rules impedance, --config, --ignore-net and merges .lc-brain.json", async () => {
+  assert.deepEqual(parseCliArgs(["init", "--force"]), { command: "init", force: true });
+
+  const imp = parseCliArgs([
+    "rules",
+    "impedance",
+    "--width",
+    "10",
+    "--spacing",
+    "6",
+    "--profile",
+    "jlc-4layer-std-1oz",
+    "--target",
+    "90",
+  ]);
+  assert.equal(imp.command, "rules-impedance");
+  assert.equal(imp.widthMil, 10);
+  assert.equal(imp.spacingMil, 6);
+  assert.equal(imp.profileId, "jlc-4layer-std-1oz");
+  assert.equal(imp.targetOhm, 90);
+
+  const chk = parseCliArgs([
+    "check",
+    "--config",
+    "custom.json",
+    "--ignore-net",
+    "GND,NC_NET",
+  ]);
+  assert.equal(chk.configPath, "custom.json");
+  assert.deepEqual(chk.ignoreNets, ["GND", "NC_NET"]);
+
+  const dir = mkdtempSync(join(tmpdir(), "lc-brain-cfg-"));
+  try {
+    const cfgPath = join(dir, ".lc-brain.json");
+    writeFileSync(
+      cfgPath,
+      JSON.stringify({
+        profileId: "jlc-4layer-std-1oz",
+        tempRiseC: 15,
+        powerOverrides: { "+5V": 2.5, "+3V3": 1.2 },
+        ignoreNets: ["TEST_NET"],
+      }),
+    );
+    const loaded = await loadProjectConfig(dir);
+    assert.ok(loaded);
+    const merged = mergeAuditOptions(loaded.config, {
+      powerOverrides: { "+5V": 3.0 },
+      ignoreNets: ["GND"],
+    });
+    assert.equal(merged.profileId, "jlc-4layer-std-1oz");
+    assert.equal(merged.tempRiseC, 15);
+    assert.deepEqual(merged.powerOverrides, { "+5V": 3.0, "+3V3": 1.2 });
+    assert.deepEqual(merged.ignoreNets, ["TEST_NET", "GND"]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

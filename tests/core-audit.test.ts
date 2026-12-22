@@ -8,14 +8,20 @@ import { analyzeDifferentialPairs } from "../dist/core/analyzers/diff-pair.js";
 import { analyzePowerAndProcess } from "../dist/core/analyzers/power-width.js";
 import { analyzeTopology } from "../dist/core/analyzers/topology.js";
 import { runBoardAudit } from "../dist/core/audit-engine.js";
+import { computeMaxSafeLineWidthMil } from "../dist/core/geometry/clearance.js";
 import {
   angleBetweenVectorsDeg,
   arcLengthMil,
   boxDistanceMil,
   padBoundingBox,
+  parsePolygonSourceToPoints,
+  sampleArcPolyline,
 } from "../dist/core/geometry/primitives.js";
 import { getProcessProfile } from "../dist/core/knowledge/default-db.js";
-import { formatAuditReportMarkdown } from "../dist/core/report-formatter.js";
+import {
+  formatAuditReportHtml,
+  formatAuditReportMarkdown,
+} from "../dist/core/report-formatter.js";
 import type { BoardSnapshot } from "../dist/types/pcb.js";
 
 function collectTsFiles(dir: string): string[] {
@@ -415,4 +421,170 @@ test("dfm analyzer catches silkscreen-to-pad collisions on same/multi layer and 
   assert.match(md, /FixtureBoard/);
   assert.match(md, /VBAT/);
   assert.match(md, /str_hit/);
+});
+
+test("curved arc polyline sampling catches mid-arc intrusion and board outline enforces edge clearance", () => {
+  const arc = {
+    primitiveId: "arc_bow",
+    net: "SIG",
+    layer: 1,
+    startX: 0,
+    startY: 50,
+    endX: 100,
+    endY: 50,
+    arcAngle: 180, // semicircle bowing down to y=0 (CW/CCW center at (50,50))
+    lineWidth: 6,
+    primitiveLock: false,
+  };
+  const sampled = sampleArcPolyline(arc, 6);
+  assert.equal(sampled.length, 7);
+  // One side of semicircle bows toward y=0 or y=100; confirm sagitta ~50 mil
+  const maxOffset = Math.max(...sampled.map((p) => Math.abs(p.y - 50)));
+  assert.ok(maxOffset > 45, `expected bow ~50, got ${maxOffset}`);
+
+  // Place target line on the bowed side
+  const bowDir = sampled[3].y > 50 ? 1 : -1;
+  const lineY = bowDir > 0 ? 110 : -10;
+  const targetLine = {
+    primitiveId: "l_near_bow",
+    primitiveType: "Line",
+    net: "+5V",
+    layer: 1,
+    startX: 0,
+    startY: lineY,
+    endX: 100,
+    endY: lineY,
+    lineWidth: 6,
+    primitiveLock: false,
+  };
+  const arcSnap: BoardSnapshot = {
+    capturedAt: "2026-12-22T00:00:00Z",
+    editorVersion: "4.1.128",
+    documentUuid: "arc_doc",
+    lines: [targetLine],
+    arcs: [arc],
+    pads: [],
+    strings: [],
+    netRules: [],
+    differentialPairs: [],
+  };
+  const res = computeMaxSafeLineWidthMil(targetLine, arcSnap, 5);
+  assert.equal(res.limitingObstacleId, "arc_bow");
+  assert.equal(res.limitingObstacleType, "arc");
+  // Bow apex is 10 mil from lineY; halfArc=3, clearance=5 -> allowed ~4 mil (far smaller than chord distance!)
+  assert.ok(res.maxSafeWidthMil <= 5, `expected <=5, got ${res.maxSafeWidthMil}`);
+
+  // Board outline rectangle parsing (R x y w h rot round -> bottom edge y-h)
+  const rectPts = parsePolygonSourceToPoints(["R", 0, 100, 200, 100, 0, 0]);
+  assert.equal(rectPts.length, 4);
+  assert.deepEqual(rectPts[2], { x: 200, y: 0 });
+
+  const edgeSnap: BoardSnapshot = {
+    capturedAt: "2026-12-22T00:00:00Z",
+    editorVersion: "4.1.128",
+    documentUuid: "edge_doc",
+    lines: [
+      {
+        primitiveId: "l_edge",
+        primitiveType: "Line",
+        net: "SIG",
+        layer: 1,
+        startX: 50,
+        startY: 5, // 5 mil centerline from bottom edge y=0, 6 mil wide -> 2 mil gap!
+        endX: 150,
+        endY: 5,
+        lineWidth: 6,
+        primitiveLock: false,
+      },
+    ],
+    pads: [],
+    strings: [],
+    boardOutline: [{ primitiveId: "outline_1", points: rectPts, closed: true }],
+    netRules: [],
+    differentialPairs: [],
+  };
+  const edgeAudit = runBoardAudit(edgeSnap, { profileId: "jlc-2layer-free-1oz" });
+  assert.ok(edgeAudit.findings.some((f) => f.id.startsWith("EDGE-CLR-")));
+  const edgeLimit = computeMaxSafeLineWidthMil(edgeSnap.lines[0], edgeSnap, 5, {
+    boardEdgeClearanceMil: 12,
+  });
+  assert.equal(edgeLimit.limitingObstacleType, "board_edge");
+  assert.equal(edgeLimit.limitingObstacleId, "outline_1");
+});
+
+test("via ampacity bottleneck, Case 2 impedance estimation, waivers, score, and HTML escaping work", () => {
+  const profile2L = getProcessProfile("jlc-2layer-free-1oz")!;
+  const viaSnap: BoardSnapshot = {
+    capturedAt: "2026-12-22T00:00:00Z",
+    editorVersion: "4.1.128",
+    documentUuid: "via_doc",
+    lines: [
+      {
+        primitiveId: "l_p",
+        primitiveType: "Line",
+        net: "+5V",
+        layer: 1,
+        startX: 0,
+        startY: 0,
+        endX: 100,
+        endY: 0,
+        lineWidth: 60,
+        primitiveLock: false,
+      },
+    ],
+    vias: [
+      {
+        primitiveId: "v_single",
+        net: "+5V",
+        x: 50,
+        y: 0,
+        holeDiameter: 12,
+        diameter: 24,
+        primitiveLock: false,
+      },
+    ],
+    pads: [],
+    strings: [],
+    netRules: [],
+    differentialPairs: [],
+  };
+  const viaRes = analyzePowerAndProcess(viaSnap, profile2L, {
+    powerOverrides: { "+5V": 4.0 },
+  });
+  assert.ok(viaRes.findings.some((f) => f.id.startsWith("VIA-AMP-")));
+  assert.equal(viaRes.powerMetrics[0].viaCount, 1);
+  assert.ok((viaRes.powerMetrics[0].totalViaCurrentA ?? 0) > 0);
+
+  // Case 2 under 4-layer stackup should measure spacing & estimated impedance
+  const case2 = JSON.parse(
+    readFileSync(
+      new URL("../examples/case2-usb-hub-diffpair/board.snapshot.json", import.meta.url),
+      "utf-8",
+    ),
+  ) as BoardSnapshot;
+  const c2Audit = runBoardAudit(case2, { profileId: "jlc-4layer-std-1oz" });
+  const dp1 = c2Audit.diffPairMetrics.find((d) => d.name === "DP1");
+  const dp2 = c2Audit.diffPairMetrics.find((d) => d.name === "DP2");
+  assert.ok(dp1 && dp2);
+  assert.equal(dp1.observedSpacingMil, 6);
+  assert.ok(dp1.estimatedDiffImpedanceOhm !== undefined);
+  assert.ok(dp2.observedSpacingMil !== undefined && dp2.estimatedDiffImpedanceOhm !== undefined);
+  assert.ok(c2Audit.summary.healthScore >= 0 && c2Audit.summary.healthScore <= 100);
+  assert.match(c2Audit.summary.healthGrade, /^[ABCD]$/);
+
+  // Waiver reduces finding count and boosts health score
+  const waivedAudit = runBoardAudit(case2, {
+    profileId: "jlc-4layer-std-1oz",
+    ignoreNets: ["DP1"],
+  });
+  assert.ok((waivedAudit.summary.waivedCount ?? 0) > 0);
+  assert.ok(waivedAudit.summary.totalFindings < c2Audit.summary.totalFindings);
+  assert.ok(waivedAudit.summary.healthScore >= c2Audit.summary.healthScore);
+
+  // HTML report escapes malicious project names safely
+  const xssAudit = { ...c2Audit, projectName: '<script>alert("xss")</script>' };
+  const html = formatAuditReportHtml(xssAudit);
+  assert.match(html, /<!doctype html>/);
+  assert.match(html, /&lt;script&gt;alert/);
+  assert.equal(html.includes('<script>alert("xss")</script>'), false);
 });

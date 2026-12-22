@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createLcBrainMcpServer } from "../dist/mcp/server.js";
 
-test("MCP server registers all 5 tools and serves deterministic audit, plan, and safety refusal", async () => {
+test("MCP server registers all 6 tools and serves deterministic audit, impedance, plan, and safety refusal", async () => {
   const server = createLcBrainMcpServer();
   const client = new Client({ name: "lc-brain-test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -21,10 +21,25 @@ test("MCP server registers all 5 tools and serves deterministic audit, plan, and
     assert.deepEqual(names, [
       "lc_brain_apply_safe_fix",
       "lc_brain_audit_pcb",
+      "lc_brain_calc_diff_impedance",
       "lc_brain_calc_trace_width",
       "lc_brain_list_rules",
       "lc_brain_plan_safe_fix",
     ]);
+
+    const impRes = await client.callTool({
+      name: "lc_brain_calc_diff_impedance",
+      arguments: {
+        traceWidthMil: 10,
+        spacingMil: 6,
+        profileId: "jlc-4layer-std-1oz",
+        targetDiffOhm: 90,
+      },
+    });
+    const impObj = JSON.parse((impRes.content as Array<{ text: string }>)[0].text);
+    assert.ok(impObj.differentialOhm > 80 && impObj.differentialOhm < 98);
+    assert.ok(impObj.recommendation?.recommendedWidthMil > 0);
+    assert.match(impObj.disclaimer, /不替代全波电磁场仿真/);
 
     const rulesRes = await client.callTool({ name: "lc_brain_list_rules", arguments: {} });
     const rulesText = (rulesRes.content as Array<{ text: string }>)[0].text;

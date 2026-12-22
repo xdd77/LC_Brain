@@ -40,3 +40,23 @@ test("classifyNets separates ground, power, diff_pair, signal and honors overrid
   assert.equal(byNet.get("CUSTOM_RAIL")?.category, "power");
   assert.equal(byNet.get("CUSTOM_RAIL")?.expectedCurrentA, 3.5);
 });
+
+test("expanded power rails and RS485/LVDS differential pairs classify accurately", () => {
+  const classified = classifyNets([
+    "SYS_3V3",
+    "AVDD",
+    "P5V0",
+    "RS485_A",
+    "RS485_B",
+    "LVDS0P",
+    "LVDS0N",
+  ]);
+  const byNet = new Map(classified.map((c) => [c.net, c]));
+  assert.equal(byNet.get("SYS_3V3")?.category, "power");
+  assert.equal(byNet.get("AVDD")?.category, "power");
+  assert.equal(byNet.get("P5V0")?.category, "power");
+  assert.equal(byNet.get("RS485_A")?.category, "diff_pair");
+  assert.equal(byNet.get("RS485_A")?.diffPairPartner, "RS485_B");
+  assert.equal(byNet.get("LVDS0P")?.category, "diff_pair");
+  assert.equal(byNet.get("LVDS0P")?.diffPairPartner, "LVDS0N");
+});
