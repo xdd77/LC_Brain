@@ -1,5 +1,9 @@
 node_modules/
 dist/
+build/
+extension/dist/
+extension/iframe/
+extension/images/
 .env
 .env.*
 tmp/

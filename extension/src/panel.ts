@@ -1,0 +1,566 @@
+import case1Json from "../../examples/case1-power-silkscreen/board.snapshot.json";
+import case3Json from "../../examples/case3-dense-conflict-rollback/board.snapshot.json";
+import { runBoardAudit } from "../../src/core/audit-engine.js";
+import { buildFixPlan } from "../../src/core/fixers/fix-planner.js";
+import { executeFixPlanTransactional } from "../../src/core/fixers/transaction-executor.js";
+import { listProcessProfiles } from "../../src/core/knowledge/default-db.js";
+import {
+  formatAuditReportMarkdown,
+  formatFixReportMarkdown,
+} from "../../src/core/report-formatter.js";
+import { calcMinTraceWidthMil, type TraceLayerPosition } from "../../src/rules/ipc2221.js";
+import type {
+  AuditReport,
+  BoardSnapshot,
+  FixAction,
+  FixActionResult,
+  FixExecutionReport,
+  FixPlan,
+} from "../../src/types/pcb.js";
+import {
+  confirmInEda,
+  createEdaMutationAdapter,
+  type EdaHostApi,
+  extractLiveBoardSnapshotInEda,
+  focusPrimitivesInEda,
+  resolveEdaGlobal,
+  undoAppliedBatchInEda,
+} from "./eda-runtime.js";
+
+function escapeHtml(text: string): string {
+  return text
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;")
+    .replaceAll("'", "&#39;");
+}
+
+function parsePowerInput(raw: string): Record<string, number> | undefined {
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const overrides: Record<string, number> = {};
+  for (const part of trimmed.split(",")) {
+    const item = part.trim();
+    if (!item) continue;
+    const eq = item.lastIndexOf("=");
+    if (eq <= 0 || eq === item.length - 1) {
+      throw new Error(`电流覆盖格式错误 "${item}"，请使用 +5V=2.0,VBAT=3.0`);
+    }
+    const net = item.slice(0, eq).trim();
+    const amps = Number(item.slice(eq + 1).trim());
+    if (!Number.isFinite(amps) || amps <= 0) {
+      throw new Error(`网络 "${net}" 的电流必须为正数`);
+    }
+    overrides[net] = amps;
+  }
+  return overrides;
+}
+
+function describeAction(a: FixAction): string {
+  switch (a.kind) {
+    case "create_diff_pair":
+      return `注册差分对 ${a.name}（${a.positiveNet} / ${a.negativeNet}）`;
+    case "create_net_class":
+      return `创建电源网络类 ${a.name}（${a.nets.join(", ")}）`;
+    case "widen_line":
+      return `加粗导线 ${a.primitiveId}（${a.net}：${a.beforeWidthMil} → ${a.targetWidthMil} mil）`;
+    case "move_silkscreen":
+      return `挪移丝印 "${a.text}"（${a.primitiveId} → ${a.directionLabel}，间距 ${a.clearanceAfterMil} mil）`;
+  }
+}
+
+const host: EdaHostApi | null = resolveEdaGlobal();
+let currentSnapshot: BoardSnapshot | null = null;
+let currentAudit: AuditReport | null = null;
+let currentPlan: FixPlan | null = null;
+let lastFixReport: FixExecutionReport | null = null;
+let lastAppliedBatch: FixActionResult[] = [];
+let currentFilter = "all";
+let isDemoData = false;
+const selectedActionIds = new Set<string>();
+
+function byId<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing element #${id}`);
+  return el as T;
+}
+
+function setStatus(text: string, kind: "normal" | "ok" | "err" = "normal"): void {
+  const bar = byId("statusBar");
+  bar.classList.remove("ok", "err");
+  if (kind !== "normal") bar.classList.add(kind);
+  byId("statusText").textContent = text;
+}
+
+function initHeader(): void {
+  const connPill = byId("connPill");
+  if (host) {
+    connPill.textContent = "🟢 已连接嘉立创 EDA";
+    connPill.classList.remove("offline");
+    connPill.classList.add("live");
+  } else {
+    connPill.textContent = "🧪 离线预览模式";
+    connPill.classList.remove("live");
+    connPill.classList.add("offline");
+  }
+
+  const select = byId<HTMLSelectElement>("profileSelect");
+  select.innerHTML = "";
+  for (const p of listProcessProfiles()) {
+    const opt = document.createElement("option");
+    opt.value = p.id;
+    opt.textContent = p.name;
+    select.appendChild(opt);
+  }
+}
+
+function updateKpis(): void {
+  if (!currentAudit || !currentPlan) {
+    byId("kpiTotal").textContent = "-";
+    byId("kpiErr").textContent = "-";
+    byId("kpiWarn").textContent = "-";
+    byId("kpiFix").textContent = "-";
+    byId("kpiSkip").textContent = "-";
+    return;
+  }
+  byId("kpiTotal").textContent = String(currentAudit.summary.totalFindings);
+  byId("kpiErr").textContent = String(currentAudit.summary.bySeverity.error);
+  byId("kpiWarn").textContent = String(currentAudit.summary.bySeverity.warning);
+  byId("kpiFix").textContent = String(currentPlan.actions.length);
+  byId("kpiSkip").textContent = String(currentPlan.skipped.length);
+}
+
+function renderFindings(): void {
+  const wrap = byId("findingsList");
+  if (!currentAudit) {
+    wrap.innerHTML = `<div class="empty">尚未运行体检。</div>`;
+    return;
+  }
+  const items = currentAudit.findings.filter((f) => {
+    if (currentFilter === "all") return true;
+    return f.severity === currentFilter || f.tier === currentFilter;
+  });
+  if (items.length === 0) {
+    wrap.innerHTML = `<div class="empty">当前筛选条件下无隐患。</div>`;
+    return;
+  }
+  const tierMap: Record<string, string> = {
+    rule_writeback: "一档·写规则",
+    safe_autofix: "二档·可自动修",
+    manual_review: "三档·人工复核",
+  };
+  wrap.innerHTML = items
+    .map((f) => {
+      const posText = f.position
+        ? `(${f.position.x.toFixed(1)}, ${f.position.y.toFixed(1)}) mil`
+        : "";
+      const focusBtn = f.primitiveId
+        ? `<button class="sm" data-focus-ids="${escapeHtml(f.primitiveId)}">🎯 定位高亮</button>`
+        : "";
+      return `
+        <div class="card">
+          <div class="card-head">
+            <div class="card-meta">
+              <span class="badge ${escapeHtml(f.severity)}">${escapeHtml(f.id)}</span>
+              <span class="badge tier">${escapeHtml(tierMap[f.tier] ?? f.tier)}</span>
+              ${f.net ? `<span>${escapeHtml(f.net)}</span>` : ""}
+              ${posText ? `<span>${escapeHtml(posText)}</span>` : ""}
+            </div>
+            ${focusBtn}
+          </div>
+          <div class="card-msg">${escapeHtml(f.message)}</div>
+          <div class="card-rec">建议：${escapeHtml(f.recommendation)}</div>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function renderFixTab(): void {
+  const planWrap = byId("fixPlanList");
+  const skipWrap = byId("skippedList");
+  const applyBtn = byId<HTMLButtonElement>("btnApplyFix");
+  const undoBtn = byId<HTMLButtonElement>("btnUndoFix");
+
+  undoBtn.disabled = !host || lastAppliedBatch.length === 0;
+
+  if (!currentPlan) {
+    planWrap.innerHTML = `<div class="empty">运行体检后自动生成分级修复计划。</div>`;
+    skipWrap.innerHTML = `<div class="empty">暂无被拦截跳过的图元。</div>`;
+    applyBtn.disabled = true;
+    return;
+  }
+
+  if (currentPlan.actions.length === 0) {
+    planWrap.innerHTML = `<div class="empty">当前无需自动修复或规则写回动作。</div>`;
+    applyBtn.disabled = true;
+  } else {
+    planWrap.innerHTML = currentPlan.actions
+      .map((a) => {
+        const checked = selectedActionIds.has(a.id) ? "checked" : "";
+        const primId =
+          a.kind === "widen_line" || a.kind === "move_silkscreen" ? a.primitiveId : "";
+        const focusBtn = primId
+          ? `<button class="sm" data-focus-ids="${escapeHtml(primId)}">🎯 定位</button>`
+          : "";
+        return `
+          <div class="card">
+            <div class="card-head">
+              <label class="action-item">
+                <input type="checkbox" data-action-id="${escapeHtml(a.id)}" ${checked} />
+                <span>
+                  <span class="badge tier">${escapeHtml(a.id)}</span>
+                  <strong>${escapeHtml(describeAction(a))}</strong>
+                </span>
+              </label>
+              ${focusBtn}
+            </div>
+            <div class="card-rec">${escapeHtml(a.reason)}</div>
+          </div>
+        `;
+      })
+      .join("");
+    applyBtn.disabled = selectedActionIds.size === 0;
+  }
+
+  if (currentPlan.skipped.length === 0) {
+    skipWrap.innerHTML = `<div class="empty">无被 2D 几何预检拦截或锁定的图元。</div>`;
+  } else {
+    skipWrap.innerHTML = currentPlan.skipped
+      .map((s) => {
+        const dualIds = s.limitingObstacleId
+          ? `${s.primitiveId},${s.limitingObstacleId}`
+          : s.primitiveId;
+        const btnText = s.limitingObstacleId ? "🎯 高亮冲突双方" : "🎯 定位";
+        return `
+          <div class="card">
+            <div class="card-head">
+              <div class="card-meta">
+                <span class="badge warning">已拦截保护</span>
+                <span>${escapeHtml(s.primitiveId)}</span>
+                ${s.limitingObstacleId ? `<span>⇄ ${escapeHtml(s.limitingObstacleId)}</span>` : ""}
+              </div>
+              <button class="sm" data-focus-ids="${escapeHtml(dualIds)}">${btnText}</button>
+            </div>
+            <div class="card-msg">${escapeHtml(s.reason)}</div>
+          </div>
+        `;
+      })
+      .join("");
+  }
+}
+
+function renderMetricsTab(): void {
+  const pWrap = byId("powerTableWrap");
+  const dWrap = byId("diffTableWrap");
+  if (!currentAudit) {
+    pWrap.innerHTML = `<div class="empty">暂无电源网络分析数据。</div>`;
+    dWrap.innerHTML = `<div class="empty">暂无差分网络分析数据。</div>`;
+    return;
+  }
+
+  if (currentAudit.powerMetrics.length === 0) {
+    pWrap.innerHTML = `<div class="empty">未识别到带走线的电源/地网络。</div>`;
+  } else {
+    const rows = currentAudit.powerMetrics
+      .map(
+        (m) => `
+        <tr>
+          <td>${escapeHtml(m.net)}</td>
+          <td>${m.expectedCurrentA}A</td>
+          <td>${m.requiredWidthOuterMil} / ${m.requiredWidthInnerMil}</td>
+          <td>${m.minObservedWidthMil ?? "-"}</td>
+          <td>${m.maxSafeCurrentA !== null ? `${m.maxSafeCurrentA}A` : "-"}</td>
+          <td>${m.undersizedCount > 0 ? `⚠️ ${m.undersizedCount}段` : "✅"}</td>
+        </tr>`,
+      )
+      .join("");
+    pWrap.innerHTML = `
+      <table>
+        <thead><tr><th>网络</th><th>设定电流</th><th>外/内要求(mil)</th><th>最窄(mil)</th><th>瓶颈载流</th><th>状态</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+  }
+
+  if (currentAudit.diffPairMetrics.length === 0) {
+    dWrap.innerHTML = `<div class="empty">未发现已注册或可自动配对的差分网络。</div>`;
+  } else {
+    const rows = currentAudit.diffPairMetrics
+      .map(
+        (dp) => `
+        <tr>
+          <td>${escapeHtml(dp.name)}</td>
+          <td>${escapeHtml(dp.positiveNet)}/${escapeHtml(dp.negativeNet)}</td>
+          <td>${dp.declaredInEda ? "✅" : "❌"}</td>
+          <td>${dp.hasRuleConfigured ? "✅" : "default"}</td>
+          <td>${dp.lengthPMil}/${dp.lengthNMil}</td>
+          <td>${dp.skewMil}${dp.maxSkewMil ? ` / ≤${dp.maxSkewMil}` : ""}</td>
+        </tr>`,
+      )
+      .join("");
+    dWrap.innerHTML = `
+      <table>
+        <thead><tr><th>差分对</th><th>P/N 网络</th><th>注册</th><th>规则</th><th>线长(mil)</th><th>Skew</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
+  }
+}
+
+function renderReport(): void {
+  const pre = byId("mdPreview");
+  const copyBtn = byId<HTMLButtonElement>("btnCopyMd");
+  const dlBtn = byId<HTMLButtonElement>("btnDownloadMd");
+  if (!currentAudit) {
+    pre.textContent = "运行体检后将在此生成完整可归档报告。";
+    copyBtn.disabled = true;
+    dlBtn.disabled = true;
+    return;
+  }
+  const md = lastFixReport
+    ? `${formatAuditReportMarkdown(currentAudit)}\n\n${formatFixReportMarkdown(lastFixReport)}`
+    : formatAuditReportMarkdown(currentAudit);
+  pre.textContent = md;
+  copyBtn.disabled = false;
+  dlBtn.disabled = false;
+}
+
+function renderAll(): void {
+  updateKpis();
+  renderFindings();
+  renderFixTab();
+  renderMetricsTab();
+  renderReport();
+}
+
+function applySnapshotAnalysis(snapshot: BoardSnapshot, demoMode: boolean): void {
+  isDemoData = demoMode;
+  currentSnapshot = snapshot;
+  const profileId = byId<HTMLSelectElement>("profileSelect").value;
+  const powerOverrides = parsePowerInput(byId<HTMLInputElement>("powerInput").value);
+  currentAudit = runBoardAudit(snapshot, { profileId, powerOverrides });
+  currentPlan = buildFixPlan(snapshot, currentAudit, { level: "safe" });
+  selectedActionIds.clear();
+  for (const a of currentPlan.actions) {
+    selectedActionIds.add(a.id);
+  }
+  lastFixReport = null;
+  byId("execLog").classList.add("hidden");
+  byId("boardMeta").textContent = `${snapshot.projectName ?? snapshot.documentUuid} · ${snapshot.lines.length} 线 / ${snapshot.pads.length} 焊盘`;
+  renderAll();
+  setStatus(
+    `${demoMode ? "[演示快照] " : ""}体检完成：共 ${currentAudit.summary.totalFindings} 项隐患，生成 ${currentPlan.actions.length} 项安全修复计划，拦截 ${currentPlan.skipped.length} 项高风险图元。`,
+    currentAudit.summary.bySeverity.error > 0 ? "normal" : "ok",
+  );
+}
+
+async function runLiveAudit(): Promise<void> {
+  if (!host) {
+    setStatus("当前为离线预览环境，请点击上方“演示快照”按钮体验，或导入到嘉立创 EDA 中运行。", "err");
+    return;
+  }
+  try {
+    setStatus("正在读取当前 PCB 拓扑与 DRC 状态...");
+    const snapshot = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
+    applySnapshotAnalysis(snapshot, false);
+  } catch (err) {
+    setStatus(err instanceof Error ? err.message : String(err), "err");
+  }
+}
+
+async function handleApplySelectedFixes(): Promise<void> {
+  if (!currentPlan) return;
+  const pickedActions = currentPlan.actions.filter((a) => selectedActionIds.has(a.id));
+  if (pickedActions.length === 0) return;
+  const subPlan: FixPlan = { ...currentPlan, actions: pickedActions };
+
+  const logBox = byId("execLog");
+  logBox.classList.remove("hidden");
+
+  if (!host || isDemoData) {
+    const dryReport = await executeFixPlanTransactional(
+      subPlan,
+      {
+        async runDrc() {
+          throw new Error("dry-run");
+        },
+        async createDifferentialPair() {
+          return false;
+        },
+        async createNetClass() {
+          return false;
+        },
+        async modifyLineWidth() {
+          return null;
+        },
+        async modifySilkscreen() {
+          return null;
+        },
+      },
+      { dryRun: true },
+    );
+    lastFixReport = dryReport;
+    logBox.textContent = `🧪 [Dry-Run 预演] 已验证 ${dryReport.summary.totalPlanned} 项计划动作（演示快照或离线环境不修改画布）。`;
+    renderReport();
+    setStatus("已完成预演计划校验（在实机 PCB 上点击将触发真实事务写入与 DRC 回滚护栏）。", "ok");
+    return;
+  }
+
+  const confirmed = await confirmInEda(
+    host,
+    `即将在当前 PCB 上执行 ${pickedActions.length} 项安全修复（每条图形修改都会经过 DRC 增量复核，引入任何新错误将自动回滚，且不会自动保存工程）。是否继续？`,
+    "LC-Brain 安全修板确认",
+    "开始执行",
+    "取消",
+  );
+  if (!confirmed) {
+    setStatus("已取消执行修复。");
+    return;
+  }
+
+  try {
+    setStatus("正在执行事务式修复并逐项复核 DRC...");
+    const adapter = createEdaMutationAdapter(host);
+    const report = await executeFixPlanTransactional(subPlan, adapter, { dryRun: false });
+    lastFixReport = report;
+    lastAppliedBatch = report.results.filter((r) => r.status === "applied");
+    logBox.textContent = `执行完成：应用 ${report.summary.applied} 项 · 自动回滚 ${report.summary.rolledBack} 项 · 失败 ${report.summary.failed} 项 · DRC ${report.drcBeforeCount} → ${report.drcAfterCount}`;
+    renderFixTab();
+    renderReport();
+    setStatus("事务修复完成，可随时点击“一键撤销上次修复”还原图形改动。", "ok");
+  } catch (err) {
+    setStatus(`修复执行失败：${err instanceof Error ? err.message : String(err)}`, "err");
+  }
+}
+
+async function handleUndoLastBatch(): Promise<void> {
+  if (!host || lastAppliedBatch.length === 0) return;
+  try {
+    setStatus("正在批量撤销上次图形修改并回读校验...");
+    const undoRes = await undoAppliedBatchInEda(host, lastAppliedBatch);
+    byId("execLog").classList.remove("hidden");
+    byId("execLog").textContent = `批量撤销完成：成功还原 ${undoRes.revertedCount} 项，失败 ${undoRes.failedCount} 项。\n${undoRes.details.join("；")}`;
+    lastAppliedBatch = [];
+    renderFixTab();
+    setStatus(`已撤销 ${undoRes.revertedCount} 项图形修改。`, undoRes.failedCount > 0 ? "err" : "ok");
+  } catch (err) {
+    setStatus(`撤销失败：${err instanceof Error ? err.message : String(err)}`, "err");
+  }
+}
+
+function updateCalc(): void {
+  const out = byId("calcOutput");
+  try {
+    const currentA = Number(byId<HTMLInputElement>("calcCurrent").value);
+    const copperOz = Number(byId<HTMLInputElement>("calcCopper").value);
+    const tempRiseC = Number(byId<HTMLInputElement>("calcTemp").value);
+    const layer = byId<HTMLSelectElement>("calcLayer").value as TraceLayerPosition;
+    const res = calcMinTraceWidthMil({ currentA, copperOz, tempRiseC, layer });
+    out.textContent = `最小安全线宽：${res.minWidthMil.toFixed(2)} mil（${res.minWidthMm.toFixed(4)} mm）｜ 铜截面积：${res.areaMil2.toFixed(2)} mil² ｜ 铜厚：${res.copperThicknessMil.toFixed(3)} mil`;
+  } catch (err) {
+    out.textContent = `输入有误：${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
+function bindEvents(): void {
+  byId("btnAudit").addEventListener("click", () => void runLiveAudit());
+  byId("btnDemo1").addEventListener("click", () => {
+    try {
+      applySnapshotAnalysis(case1Json as unknown as BoardSnapshot, true);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : String(err), "err");
+    }
+  });
+  byId("btnDemo3").addEventListener("click", () => {
+    try {
+      applySnapshotAnalysis(case3Json as unknown as BoardSnapshot, true);
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : String(err), "err");
+    }
+  });
+  byId("btnApplyFix").addEventListener("click", () => void handleApplySelectedFixes());
+  byId("btnUndoFix").addEventListener("click", () => void handleUndoLastBatch());
+
+  byId("profileSelect").addEventListener("change", () => {
+    if (currentSnapshot) {
+      try {
+        applySnapshotAnalysis(currentSnapshot, isDemoData);
+      } catch (err) {
+        setStatus(err instanceof Error ? err.message : String(err), "err");
+      }
+    }
+  });
+
+  document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const target = btn.dataset.tab;
+      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+      btn.classList.add("active");
+      ["findings", "fix", "metrics", "tools"].forEach((t) => {
+        byId(`tab-${t}`).classList.toggle("hidden", t !== target);
+      });
+    });
+  });
+
+  byId("filterRow").addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-filter]");
+    if (!btn || !btn.dataset.filter) return;
+    currentFilter = btn.dataset.filter;
+    document.querySelectorAll("#filterRow .chip").forEach((c) => c.classList.remove("active"));
+    btn.classList.add("active");
+    renderFindings();
+  });
+
+  document.addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-focus-ids]");
+    if (!btn || !btn.dataset.focusIds) return;
+    const ids = btn.dataset.focusIds.split(",");
+    if (!host || isDemoData) {
+      setStatus(`[离线预览] 将在嘉立创 EDA 画布高亮选中：${ids.join(" ⇄ ")}`, "ok");
+      return;
+    }
+    void focusPrimitivesInEda(host, ids).then((r) => {
+      setStatus(r.message, r.ok ? "ok" : "err");
+    });
+  });
+
+  byId("fixPlanList").addEventListener("change", (ev) => {
+    const cb = ev.target as HTMLInputElement;
+    if (!cb.dataset.actionId) return;
+    if (cb.checked) selectedActionIds.add(cb.dataset.actionId);
+    else selectedActionIds.delete(cb.dataset.actionId);
+    byId<HTMLButtonElement>("btnApplyFix").disabled = selectedActionIds.size === 0;
+  });
+
+  ["calcCurrent", "calcCopper", "calcTemp", "calcLayer"].forEach((id) => {
+    byId(id).addEventListener("input", updateCalc);
+    byId(id).addEventListener("change", updateCalc);
+  });
+
+  byId("btnCopyMd").addEventListener("click", async () => {
+    const text = byId("mdPreview").textContent ?? "";
+    try {
+      await navigator.clipboard.writeText(text);
+      setStatus("报告 Markdown 已复制到剪贴板。", "ok");
+    } catch {
+      setStatus("复制失败，请手动选中报告文本复制。", "err");
+    }
+  });
+
+  byId("btnDownloadMd").addEventListener("click", () => {
+    const text = byId("mdPreview").textContent ?? "";
+    const blob = new Blob([text], { type: "text/markdown;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "lc-brain-audit-report.md";
+    a.click();
+    URL.revokeObjectURL(url);
+  });
+}
+
+initHeader();
+bindEvents();
+updateCalc();

@@ -31,8 +31,14 @@ function collectTsFiles(dir: string): string[] {
   return files;
 }
 
-test("src/core, rules, analyzers, and types have zero node:* imports so they compile cleanly for .eext extensions", () => {
-  const dirs = ["../src/core", "../src/rules", "../src/analyzers", "../src/types"];
+test("src/core, rules, analyzers, types, and extension/src have zero node:* imports so they compile cleanly for .eext extensions", () => {
+  const dirs = [
+    "../src/core",
+    "../src/rules",
+    "../src/analyzers",
+    "../src/types",
+    "../extension/src",
+  ];
   let totalChecked = 0;
   for (const relDir of dirs) {
     const absDir = fileURLToPath(new URL(relDir, import.meta.url));

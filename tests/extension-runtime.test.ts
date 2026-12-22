@@ -1,0 +1,213 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import JSZip from "jszip";
+import {
+  createEdaMutationAdapter,
+  type EdaHostApi,
+  extractLiveBoardSnapshotInEda,
+  focusPrimitivesInEda,
+  undoAppliedBatchInEda,
+} from "../extension/src/eda-runtime.ts";
+import { runBoardAudit } from "../dist/core/audit-engine.js";
+import { buildFixPlan } from "../dist/core/fixers/fix-planner.js";
+import { executeFixPlanTransactional } from "../dist/core/fixers/transaction-executor.js";
+
+function createMockEdaHost() {
+  let lineWidth = 8;
+  let silkPos = { x: 305, y: -300, lineWidth: 6, fontSize: 40 };
+  const selectedIds: string[] = [];
+  let zoomCalls = 0;
+
+  const lineObj = {
+    getState_PrimitiveId: () => "c1_pwr_neck",
+    getState_PrimitiveType: () => "Line",
+    getState_Net: () => "+5V",
+    getState_Layer: () => 1,
+    getState_StartX: () => 500,
+    getState_StartY: () => -100,
+    getState_EndX: () => 700,
+    getState_EndY: () => -100,
+    getState_LineWidth: () => lineWidth,
+    getState_PrimitiveLock: () => false,
+  };
+
+  const padObj = {
+    getState_PrimitiveId: () => "c1_pad_u1_1",
+    getState_Net: () => "SIG1",
+    getState_Layer: () => 1,
+    getState_PadNumber: () => "1",
+    getState_X: () => 300,
+    getState_Y: () => -300,
+    getState_Rotation: () => 0,
+    getState_Pad: () => ["RECT", 40, 40],
+    getState_Hole: () => null,
+    getState_PrimitiveLock: () => false,
+  };
+
+  const silkObj = {
+    getState_PrimitiveId: () => "c1_silk_u1",
+    getState_Text: () => "U1",
+    getState_Layer: () => 3,
+    getState_X: () => silkPos.x,
+    getState_Y: () => silkPos.y,
+    getState_FontSize: () => silkPos.fontSize,
+    getState_LineWidth: () => silkPos.lineWidth,
+    getState_AlignMode: () => 5,
+    getState_Rotation: () => 0,
+    getState_Mirror: () => false,
+    getState_PrimitiveLock: () => false,
+  };
+
+  const host: EdaHostApi = {
+    sys_Environment: { getEditorCurrentVersion: () => "4.1.128" },
+    dmt_SelectControl: {
+      getCurrentDocumentInfo: async () => ({
+        documentType: 3,
+        uuid: "mock-pcb-doc",
+        parentProjectUuid: "mock-proj",
+      }),
+    },
+    dmt_Project: {
+      getCurrentProjectInfo: async () => ({
+        uuid: "mock-proj",
+        friendlyName: "MockBoard",
+      }),
+    },
+    dmt_EditorControl: {
+      zoomToSelectedPrimitives: async () => {
+        zoomCalls += 1;
+        return {};
+      },
+    },
+    pcb_SelectControl: {
+      clearSelected: async () => {
+        selectedIds.length = 0;
+      },
+      doSelectPrimitives: async (ids) => {
+        selectedIds.push(...ids);
+      },
+    },
+    pcb_PrimitiveLine: {
+      getAll: async () => [lineObj],
+      get: async (id) => (id === "c1_pwr_neck" ? lineObj : undefined),
+      modify: async (id, prop) => {
+        if (id === "c1_pwr_neck" && prop.lineWidth !== undefined) lineWidth = prop.lineWidth;
+        return lineObj;
+      },
+    },
+    pcb_PrimitivePad: { getAll: async () => [padObj] },
+    pcb_PrimitiveString: {
+      getAll: async () => [silkObj],
+      get: async (id) => (id === "c1_silk_u1" ? silkObj : undefined),
+      modify: async (id, prop) => {
+        if (id === "c1_silk_u1") {
+          if (prop.x !== undefined) silkPos.x = prop.x;
+          if (prop.y !== undefined) silkPos.y = prop.y;
+          if (prop.lineWidth !== undefined) silkPos.lineWidth = prop.lineWidth;
+          if (prop.fontSize !== undefined) silkPos.fontSize = prop.fontSize;
+        }
+        return silkObj;
+      },
+    },
+    pcb_Drc: {
+      getNetRules: async () => [
+        { type: "net", name: "+5V", Track: "default", "Safe Spacing": "default" },
+      ],
+      getAllDifferentialPairs: async () => [],
+      checkDetailed: async () => ({
+        state: "passed",
+        totalCount: 0,
+        failedItems: 0,
+        violations: [],
+      }),
+      createDifferentialPair: async () => true,
+      createNetClass: async () => true,
+    },
+  };
+
+  return {
+    host,
+    getState: () => ({
+      lineWidth,
+      silkPos: { ...silkPos },
+      selectedIds: [...selectedIds],
+      zoomCalls,
+    }),
+  };
+}
+
+test("eda-runtime extracts snapshot, supports dual-object focus, applies fixes, and undoes cleanly", async () => {
+  const { host, getState } = createMockEdaHost();
+
+  const snapshot = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
+  assert.equal(snapshot.projectName, "MockBoard");
+  assert.equal(snapshot.lines.length, 1);
+  assert.equal(snapshot.pads[0].width, 40);
+
+  // Dual-object conflict focus
+  const focusRes = await focusPrimitivesInEda(host, ["c3_congested_line", "c3_neighbor_pad"]);
+  assert.equal(focusRes.ok, true);
+  assert.deepEqual(getState().selectedIds, ["c3_congested_line", "c3_neighbor_pad"]);
+  assert.equal(getState().zoomCalls, 1);
+
+  // Apply fix transactionally
+  const audit = runBoardAudit(snapshot, {
+    profileId: "jlc-2layer-free-1oz",
+    powerOverrides: { "+5V": 2.0 },
+  });
+  const plan = buildFixPlan(snapshot, audit, { level: "safe" });
+  const execReport = await executeFixPlanTransactional(plan, createEdaMutationAdapter(host));
+  assert.equal(execReport.summary.applied, 3);
+  assert.equal(getState().lineWidth, 31);
+  assert.notEqual(getState().silkPos.y, -300);
+
+  // One-click batch undo restores exact original trace width & silkscreen position
+  const undoRes = await undoAppliedBatchInEda(host, execReport.results);
+  assert.equal(undoRes.revertedCount, 2);
+  assert.equal(undoRes.failedCount, 0);
+  assert.equal(getState().lineWidth, 8);
+  assert.equal(getState().silkPos.x, 305);
+  assert.equal(getState().silkPos.y, -300);
+});
+
+test("packaged .eext archive satisfies JLCEDA Pro extension contract", async () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL("../extension/extension.json", import.meta.url), "utf-8"),
+  );
+  assert.match(manifest.uuid, /^[a-z0-9]{32}$/);
+  assert.equal(manifest.entry, "./dist/index");
+
+  const eextBytes = readFileSync(
+    new URL(`../build/dist/${manifest.name}_v${manifest.version}.eext`, import.meta.url),
+  );
+  const zip = await JSZip.loadAsync(eextBytes);
+
+  const requiredFiles = [
+    "extension.json",
+    "dist/index.js",
+    "iframe/index.html",
+    "images/logo.png",
+    "LICENSE",
+    "README.md",
+  ];
+  for (const file of requiredFiles) {
+    assert.ok(zip.file(file), `Missing required entry in .eext: ${file}`);
+  }
+
+  const entryJs = await zip.file("dist/index.js")!.async("string");
+  assert.match(entryJs, /var edaEsbuildExportName/);
+  assert.match(entryJs, /openWorkbench/);
+  assert.match(entryJs, /quickAudit/);
+  assert.match(entryJs, /about/);
+
+  const iframeHtml = await zip.file("iframe/index.html")!.async("string");
+  assert.match(iframeHtml, /<script>/);
+  assert.equal(/<script[^>]+src=/.test(iframeHtml), false);
+
+  const logoBytes = await zip.file("images/logo.png")!.async("nodebuffer");
+  assert.deepEqual(
+    Array.from(logoBytes.subarray(0, 8)),
+    [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+  );
+});
