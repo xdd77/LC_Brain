@@ -24,7 +24,7 @@ npm test
 
 ### 方式一：导入嘉立创 `.eext` 可视化插件（推荐给硬件工程师）
 
-1. 构建完成后，产物位于 **`build/dist/lc-brain_v0.4.0.eext`**；
+1. 构建完成后，产物位于 **`build/dist/lc-brain_v0.4.1.eext`**；
 2. 打开嘉立创 EDA 专业版 → 顶部菜单 **`设置` → `扩展` → `扩展管理器` → `导入扩展`**，选中该 `.eext` 文件并启用；
 3. 打开任意 PCB，顶部菜单点击 **`LC-Brain` → `打开智能体检与修板工作台`**（即使在首页也可直接载入内置演示快照体验全流程）。
 
@@ -103,7 +103,7 @@ LC-Brain/
 
 完整命令与预期结果见 [examples/README.md](./examples/README.md)，进度对照见 [ACCEPTANCE.md](./ACCEPTANCE.md) 与 [docs/PROPOSAL.md](./docs/PROPOSAL.md)。
 
-- **`v0.4.0` 工程化与深度物理升级已完成**（过孔并联载流、解析差分阻抗估算、圆弧折线与板边净空、健康评分与 HTML5 报告、`.lc-brain.json`、工作台全面打磨、GitHub Actions CI、多模型 MCP 基准脚本），后续进入实机云端多模型验证归档与演示视频录制。
+- **`v0.4.1` 工程化与深度物理升级已完成**（含实机 V4.1.128 扩展沙盒词法 `eda` 作用域修复、过孔并联载流、解析差分阻抗估算、圆弧折线与板边净空、健康评分与 HTML5 报告、`.lc-brain.json`、工作台全面打磨、GitHub Actions CI、多模型 MCP 基准脚本），后续进入实机云端多模型验证归档与演示视频录制。
 
 ## 开源协议
 

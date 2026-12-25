@@ -77,7 +77,10 @@ function describeAction(a: FixAction): string {
   }
 }
 
-const host: EdaHostApi | null = resolveEdaGlobal();
+function getHost(): EdaHostApi | null {
+  return resolveEdaGlobal();
+}
+
 let currentSnapshot: BoardSnapshot | null = null;
 let currentAudit: AuditReport | null = null;
 let currentPlan: FixPlan | null = null;
@@ -102,9 +105,10 @@ function setStatus(text: string, kind: "normal" | "ok" | "err" = "normal"): void
   byId("statusText").textContent = text;
 }
 
-function initHeader(): void {
+function refreshConnectionBadge(): void {
   const connPill = byId("connPill");
-  if (host) {
+  const liveHost = getHost();
+  if (liveHost) {
     connPill.textContent = "🟢 已连接嘉立创 EDA";
     connPill.classList.remove("offline");
     connPill.classList.add("live");
@@ -112,6 +116,14 @@ function initHeader(): void {
     connPill.textContent = "🧪 离线预览模式";
     connPill.classList.remove("live");
     connPill.classList.add("offline");
+  }
+}
+
+function initHeader(): void {
+  refreshConnectionBadge();
+  if (typeof window !== "undefined") {
+    window.addEventListener("load", refreshConnectionBadge);
+    setTimeout(refreshConnectionBadge, 300);
   }
 
   const select = byId<HTMLSelectElement>("profileSelect");
@@ -206,7 +218,7 @@ function renderFixTab(): void {
   const applyBtn = byId<HTMLButtonElement>("btnApplyFix");
   const undoBtn = byId<HTMLButtonElement>("btnUndoFix");
 
-  undoBtn.disabled = !host || lastAppliedBatch.length === 0;
+  undoBtn.disabled = !getHost() || lastAppliedBatch.length === 0;
 
   if (!currentPlan) {
     planWrap.innerHTML = `<div class="empty">运行体检后自动生成分级修复计划。</div>`;
@@ -402,6 +414,7 @@ function applySnapshotAnalysis(
 }
 
 async function runLiveAudit(): Promise<void> {
+  const host = getHost();
   if (!host) {
     setStatus("当前为离线预览环境，请点击上方“演示快照”按钮体验，或导入到嘉立创 EDA 中运行。", "err");
     return;
@@ -424,6 +437,7 @@ async function handleApplySelectedFixes(): Promise<void> {
   const logBox = byId("execLog");
   logBox.classList.remove("hidden");
 
+  const host = getHost();
   if (!host || isDemoData) {
     const dryReport = await executeFixPlanTransactional(
       subPlan,
@@ -481,6 +495,7 @@ async function handleApplySelectedFixes(): Promise<void> {
 }
 
 async function handleUndoLastBatch(): Promise<void> {
+  const host = getHost();
   if (!host || lastAppliedBatch.length === 0) return;
   try {
     setStatus("正在批量撤销上次图形修改并回读校验...");
@@ -660,6 +675,7 @@ function bindEvents(): void {
     const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-focus-ids]");
     if (!btn || !btn.dataset.focusIds) return;
     const ids = btn.dataset.focusIds.split(",");
+    const host = getHost();
     if (!host || isDemoData) {
       setStatus(`[离线预览] 将在嘉立创 EDA 画布高亮选中：${ids.join(" ⇄ ")}`, "ok");
       return;

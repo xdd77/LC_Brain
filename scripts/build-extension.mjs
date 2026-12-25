@@ -188,7 +188,10 @@ async function main() {
     treeShaking: true,
     ignoreAnnotations: true,
   });
-  const panelJs = panelBuild.outputFiles[0].text.replace(/<\/script/gi, "<\\/script");
+  const panelJs = panelBuild.outputFiles[0].text.replace(
+    /<\/(script|style|head|body|html)/gi,
+    "<\\/$1",
+  );
   const panelHtmlTemplate = await readFile(join(EXT_DIR, "src", "panel.html"), "utf-8");
   if (!panelHtmlTemplate.includes("<!--__LC_BRAIN_PANEL_JS__-->")) {
     throw new Error("panel.html missing <!--__LC_BRAIN_PANEL_JS__--> placeholder");

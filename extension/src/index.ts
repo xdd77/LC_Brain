@@ -4,7 +4,7 @@ import {
   resolveEdaGlobal,
 } from "./eda-runtime.js";
 
-const EXTENSION_VERSION = "0.4.0";
+const EXTENSION_VERSION = "0.4.1";
 const WORKBENCH_IFRAME_ID = "lc-brain-workbench";
 
 export function activate(): void {
@@ -13,20 +13,57 @@ export function activate(): void {
 
 export async function openWorkbench(): Promise<void> {
   const host = resolveEdaGlobal();
-  if (!host?.sys_IFrame?.openIFrame) {
-    host?.sys_Dialog?.showInformationMessage(
+  if (!host) return;
+  if (!host.sys_IFrame?.openIFrame) {
+    host.sys_Dialog?.showInformationMessage(
       "无法打开 LC-Brain 工作台面板：当前客户端版本未提供 sys_IFrame 接口。",
       "LC-Brain",
+      "确定",
     );
     return;
   }
 
-  await host.sys_IFrame.openIFrame("/iframe/index.html", 580, 740, WORKBENCH_IFRAME_ID, {
+  const options = {
     title: `LC-Brain 智能规则体检与事务修板 v${EXTENSION_VERSION}`,
     minimizeButton: true,
     maximizeButton: true,
     grayscaleMask: false,
-  });
+  };
+
+  try {
+    let opened = await host.sys_IFrame.openIFrame(
+      "/iframe/index.html",
+      620,
+      760,
+      WORKBENCH_IFRAME_ID,
+      options,
+    );
+    if (!opened) {
+      await host.sys_IFrame.closeIFrame?.(WORKBENCH_IFRAME_ID);
+      opened = await host.sys_IFrame.openIFrame(
+        "/iframe/index.html",
+        620,
+        760,
+        WORKBENCH_IFRAME_ID,
+        options,
+      );
+    }
+    if (!opened) {
+      host.sys_Message?.showToastMessage(
+        "LC-Brain 工作台窗口未能打开，请检查扩展是否已启用或尝试重启编辑器。",
+        "warn",
+        6,
+      );
+    }
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    host.sys_Message?.showToastMessage(`LC-Brain 打开工作台失败：${message}`, "error", 8);
+    host.sys_Dialog?.showInformationMessage(
+      `打开 LC-Brain 工作台时发生异常：\n${message}`,
+      "LC-Brain 错误提示",
+      "确定",
+    );
+  }
 }
 
 export async function quickAudit(): Promise<void> {
@@ -65,5 +102,6 @@ export function about(): void {
       "开源地址：https://github.com/xdd77/LC_Brain",
     ].join("\n"),
     "关于 LC-Brain",
+    "确定",
   );
 }

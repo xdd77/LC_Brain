@@ -220,10 +220,87 @@ test("packaged .eext archive satisfies JLCEDA Pro extension contract", async () 
   const iframeHtml = await zip.file("iframe/index.html")!.async("string");
   assert.match(iframeHtml, /<script>/);
   assert.equal(/<script[^>]+src=/.test(iframeHtml), false);
+  const inlineScriptMatch = iframeHtml.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(inlineScriptMatch, "Missing inline <script> block in iframe/index.html");
+  assert.equal(
+    /<\/(head|body|style|html)/i.test(inlineScriptMatch[1]),
+    false,
+    "Inline <script> in iframe/index.html must not contain unescaped closing HTML structural tags",
+  );
 
   const logoBytes = await zip.file("images/logo.png")!.async("nodebuffer");
   assert.deepEqual(
     Array.from(logoBytes.subarray(0, 8)),
     [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
   );
+});
+
+test("packaged dist/index.js resolves lexical eda binding when globalThis.eda is undefined (JLCEDA V4.1.128 sandbox)", async () => {
+  const manifest = JSON.parse(
+    readFileSync(new URL("../extension/extension.json", import.meta.url), "utf-8"),
+  );
+  const eextBytes = readFileSync(
+    new URL(`../build/dist/${manifest.name}_v${manifest.version}.eext`, import.meta.url),
+  );
+  const zip = await JSZip.loadAsync(eextBytes);
+  const entryJs = await zip.file("dist/index.js")!.async("string");
+
+  assert.equal((globalThis as Record<string, unknown>).eda, undefined);
+  assert.match(entryJs, /typeof eda\s*!==\s*"undefined"/);
+
+  const { host } = createMockEdaHost();
+  const dialogCalls: Array<{ content: string; title?: string; buttonTitle?: string }> = [];
+  const iframeCalls: Array<{ htmlFileName: string; id?: string }> = [];
+  const toastCalls: Array<{ message: string; type?: string }> = [];
+
+  const mockEda: EdaHostApi = {
+    ...host,
+    sys_Dialog: {
+      showInformationMessage(content, title, buttonTitle) {
+        dialogCalls.push({ content, title, buttonTitle });
+      },
+      showConfirmationMessage(_c, _t, _m, _s, cb) {
+        cb?.(true);
+      },
+    },
+    sys_Message: {
+      showToastMessage(message, type) {
+        toastCalls.push({ message, type });
+      },
+    },
+    sys_IFrame: {
+      async openIFrame(htmlFileName, _w, _h, id) {
+        iframeCalls.push({ htmlFileName, id });
+        return true;
+      },
+      async closeIFrame() {
+        return true;
+      },
+    },
+  };
+
+  const factory = new Function(
+    "eda",
+    `${entryJs}\nreturn edaEsbuildExportName;`,
+  ) as (edaArg: EdaHostApi) => {
+    about(): void;
+    openWorkbench(): Promise<void>;
+    quickAudit(): Promise<void>;
+  };
+
+  const exportsObj = factory(mockEda);
+
+  exportsObj.about();
+  assert.equal(dialogCalls.length, 1);
+  assert.match(dialogCalls[0].content, /LC-Brain v0\.4\.1/);
+  assert.equal(dialogCalls[0].buttonTitle, "确定");
+
+  await exportsObj.openWorkbench();
+  assert.equal(iframeCalls.length, 1);
+  assert.equal(iframeCalls[0].htmlFileName, "/iframe/index.html");
+
+  await exportsObj.quickAudit();
+  assert.equal(toastCalls.length, 1);
+  assert.match(toastCalls[0].message, /快速体检完成/);
+  assert.equal(iframeCalls.length, 2);
 });

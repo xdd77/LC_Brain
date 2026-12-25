@@ -102,6 +102,12 @@ export interface EdaPolylineObject {
   getState_Polygon(): EdaPolygonObject | undefined;
 }
 
+/**
+ * JLCEDA Pro injects `eda` as a lexical binding in extension script scopes
+ * rather than attaching it to `globalThis` (verified live on V4.1.128).
+ */
+declare const eda: EdaHostApi | undefined;
+
 export interface EdaHostApi {
   sys_Environment?: {
     getEditorCurrentVersion(): string;
@@ -173,6 +179,7 @@ export interface EdaHostApi {
         grayscaleMask?: boolean;
       },
     ): Promise<boolean>;
+    closeIFrame?(id?: string): Promise<boolean>;
   };
   sys_Message?: {
     showToastMessage(
@@ -182,7 +189,7 @@ export interface EdaHostApi {
     ): void;
   };
   sys_Dialog?: {
-    showInformationMessage(content: string, title?: string): void;
+    showInformationMessage(content: string, title?: string, buttonTitle?: string): void;
     showConfirmationMessage(
       content: string,
       title?: string,
@@ -194,23 +201,44 @@ export interface EdaHostApi {
 }
 
 /**
- * Safely resolve the JLCEDA Pro `eda` global from either the extension worker
- * context or inside a `SYS_IFrame` window.
+ * Safely resolve the JLCEDA Pro `eda` object from:
+ * 1. lexical `eda` binding (injected directly into extension script scope in V4.1.128),
+ * 2. `globalThis.eda` / `window.eda`,
+ * 3. `parent.eda` / `top.eda` (for `SYS_IFrame` contexts).
  */
 export function resolveEdaGlobal(): EdaHostApi | null {
+  try {
+    if (typeof eda !== "undefined" && eda && typeof eda === "object") {
+      return eda;
+    }
+  } catch {
+    // ReferenceError in environments without lexical `eda`.
+  }
   const g = globalThis as unknown as {
     eda?: EdaHostApi;
+    window?: { eda?: EdaHostApi };
     parent?: { eda?: EdaHostApi };
+    top?: { eda?: EdaHostApi };
   };
   if (g.eda && typeof g.eda === "object") {
     return g.eda;
+  }
+  if (g.window?.eda && typeof g.window.eda === "object") {
+    return g.window.eda;
   }
   try {
     if (g.parent && g.parent !== g && g.parent.eda && typeof g.parent.eda === "object") {
       return g.parent.eda;
     }
   } catch {
-    // Cross-origin parent access blocked — run offline preview mode cleanly.
+    // Cross-origin parent access blocked — fall through.
+  }
+  try {
+    if (g.top && g.top !== g && g.top.eda && typeof g.top.eda === "object") {
+      return g.top.eda;
+    }
+  } catch {
+    // Cross-origin top access blocked — run offline preview mode cleanly.
   }
   return null;
 }
