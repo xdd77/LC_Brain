@@ -247,10 +247,14 @@ export interface DeltaDrcReport {
   safeToCommit: boolean;
 }
 
+export type PowerCurrentSource = "override" | "inferred" | "default";
+
 export interface PowerNetMetric {
   net: string;
   category: "power" | "ground";
   expectedCurrentA: number;
+  currentSource?: PowerCurrentSource;
+  currentReason?: string;
   requiredWidthOuterMil: number;
   requiredWidthInnerMil: number;
   segmentCount: number;

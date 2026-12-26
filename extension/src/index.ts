@@ -4,7 +4,7 @@ import {
   resolveEdaGlobal,
 } from "./eda-runtime.js";
 
-const EXTENSION_VERSION = "0.4.1";
+const EXTENSION_VERSION = "0.4.2";
 const WORKBENCH_IFRAME_ID = "lc-brain-workbench";
 
 export function activate(): void {

@@ -3,12 +3,13 @@ import {
   calcMinTraceWidthMil,
   calcViaMaxCurrentA,
 } from "../../rules/ipc2221.js";
-import { classifyNets } from "../../rules/net-classifier.js";
+import { classifyNets, inferBoardPowerCurrents } from "../../rules/net-classifier.js";
 import type {
   AuditOptions,
   BoardSnapshot,
   Finding,
   PcbVia,
+  PowerCurrentSource,
   PowerNetMetric,
   ProcessProfile,
 } from "../../types/pcb.js";
@@ -92,7 +93,9 @@ export function analyzePowerAndProcess(
   const innerCopperOz =
     profile.innerCopperOz > 0 ? profile.innerCopperOz : profile.copperOz;
 
-  const classified = classifyNets(collectUniqueNets(snapshot), {
+  const uniqueNets = collectUniqueNets(snapshot);
+  const inferredHints = inferBoardPowerCurrents(uniqueNets);
+  const classified = classifyNets(uniqueNets, {
     powerOverrides: options.powerOverrides,
   });
 
@@ -117,7 +120,22 @@ export function analyzePowerAndProcess(
 
   for (const item of classified) {
     if (item.category !== "power" && item.category !== "ground") continue;
-    const expectedCurrentA = item.expectedCurrentA ?? 1.0;
+    let expectedCurrentA: number;
+    let currentSource: PowerCurrentSource;
+    let currentReason: string;
+    if (options.powerOverrides?.[item.net] !== undefined) {
+      expectedCurrentA = options.powerOverrides[item.net];
+      currentSource = "override";
+      currentReason = "用户手动覆盖";
+    } else if (item.category === "power" && inferredHints[item.net]) {
+      expectedCurrentA = inferredHints[item.net].currentA;
+      currentSource = "inferred";
+      currentReason = inferredHints[item.net].reason;
+    } else {
+      expectedCurrentA = item.expectedCurrentA ?? 1.0;
+      currentSource = "default";
+      currentReason = "内置常规默认值";
+    }
     const reqOuter = calcMinTraceWidthMil({
       currentA: expectedCurrentA,
       copperOz: profile.copperOz,
@@ -196,6 +214,8 @@ export function analyzePowerAndProcess(
       net: item.net,
       category: item.category,
       expectedCurrentA,
+      currentSource,
+      currentReason,
       requiredWidthOuterMil: Number(reqOuter.toFixed(2)),
       requiredWidthInnerMil: Number(reqInner.toFixed(2)),
       segmentCount: netSegs.length,
@@ -239,6 +259,7 @@ export function analyzePowerAndProcess(
       const isPower = item.category === "power";
       const safeMaxText =
         minSafeCurrentA !== null ? `${minSafeCurrentA.toFixed(2)}A` : "未知";
+      const inferredNote = currentSource === "inferred" ? `（${currentReason}）` : "";
       findings.push({
         id: `PWR-${idx}`,
         category: "trace_width",
@@ -247,7 +268,7 @@ export function analyzePowerAndProcess(
         net: item.net,
         primitiveId: bottleneckSeg.primitiveId,
         position: bottleneckPos,
-        message: `${item.category === "ground" ? "地网" : "电源网"} ${item.net} 存在 ${undersizedCount} 段载流瓶颈：最窄处 ${bottleneckSeg.lineWidth} mil（约可承载 ${safeMaxText}），低于 ${expectedCurrentA}A / ${tempRiseC}°C 温升所需 ${bottleneckReqWidth.toFixed(1)} mil`,
+        message: `${item.category === "ground" ? "地网" : "电源网"} ${item.net} 存在 ${undersizedCount} 段载流瓶颈：最窄处 ${bottleneckSeg.lineWidth} mil（约可承载 ${safeMaxText}），低于 ${expectedCurrentA}A / ${tempRiseC}°C 温升所需 ${bottleneckReqWidth.toFixed(1)} mil${inferredNote}`,
         recommendation:
           item.category === "ground"
             ? `若该局部未覆铜/未就近打地孔，建议将导线加粗至 >= ${Math.ceil(bottleneckReqWidth)} mil 或补充地过孔。`

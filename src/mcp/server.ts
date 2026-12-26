@@ -59,7 +59,7 @@ async function loadSnapshot(options: {
 export function createLcBrainMcpServer(): McpServer {
   const server = new McpServer({
     name: "lc-brain",
-    version: "0.4.1",
+    version: "0.4.2",
   });
 
   server.tool(

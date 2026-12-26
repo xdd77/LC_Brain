@@ -395,13 +395,13 @@
         <div class="brand">
           <span class="brand-dot"></span>
           <span>LC-Brain 智能体检与修板</span>
-          <span class="version-tag">v0.4.1</span>
+          <span class="version-tag">v0.4.2</span>
         </div>
         <span id="connPill" class="conn-pill offline">检测宿主中...</span>
       </div>
       <div class="controls">
         <select id="profileSelect" title="选择嘉立创工艺档位"></select>
-        <input id="powerInput" type="text" placeholder="电流覆盖 如 +5V=2.0,VBAT=3" />
+        <input id="powerInput" type="text" placeholder="可选：覆盖电流（留空自动推算，如 +5V=2.0）" title="留空即可直接体检！优先级：手动覆盖 > Type-C/多口USB拓扑自动推算 > 内置默认值(+5V=1.5A/+3V3=1A)" />
         <button id="btnAudit" class="primary">开始体检</button>
       </div>
       <div class="demo-bar">

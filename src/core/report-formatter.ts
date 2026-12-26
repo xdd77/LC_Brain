@@ -5,8 +5,20 @@ import type {
   FixActionResult,
   FixExecutionReport,
   FixTier,
+  PowerCurrentSource,
   Severity,
 } from "../types/pcb.js";
+
+function formatCurrentSourceBadge(source?: PowerCurrentSource): string {
+  switch (source) {
+    case "override":
+      return "手动";
+    case "inferred":
+      return "拓扑推算";
+    default:
+      return "默认";
+  }
+}
 
 const SEVERITY_LABEL: Record<Severity, string> = {
   error: "🔴 严重",
@@ -69,7 +81,14 @@ export function formatAuditReportMarkdown(report: AuditReport): string {
           : "-";
       const status = pm.undersizedCount > 0 ? `⚠️ ${pm.undersizedCount} 段` : "✅ 0";
       lines.push(
-        `| \`${pm.net}\` | ${pm.category} | ${pm.expectedCurrentA} A | ${pm.requiredWidthOuterMil} mil | ${pm.requiredWidthInnerMil} mil | ${minW} | ${safeI} | ${viaInfo} | ${pm.totalLengthMil} | ${status} |`,
+        `| \`${pm.net}\` | ${pm.category} | ${pm.expectedCurrentA} A (${formatCurrentSourceBadge(pm.currentSource)}) | ${pm.requiredWidthOuterMil} mil | ${pm.requiredWidthInnerMil} mil | ${minW} | ${safeI} | ${viaInfo} | ${pm.totalLengthMil} | ${status} |`,
+      );
+    }
+    const inferredItems = report.powerMetrics.filter((pm) => pm.currentSource === "inferred");
+    if (inferredItems.length > 0) {
+      lines.push("");
+      lines.push(
+        `> **自动电流推算依据**：${inferredItems.map((pm) => `\`${pm.net}\`：${pm.currentReason ?? "板级拓扑推算"}`).join("；")}（如需按实际负载验算，可使用 \`--power\` 参数覆盖）。`,
       );
     }
   }
@@ -253,7 +272,7 @@ export function formatAuditReportHtml(
             return `<tr>
               <td><code>${escapeHtml(pm.net)}</code></td>
               <td>${escapeHtml(pm.category)}</td>
-              <td>${pm.expectedCurrentA} A</td>
+              <td title="${escapeHtml(pm.currentReason ?? "")}">${pm.expectedCurrentA} A (${escapeHtml(formatCurrentSourceBadge(pm.currentSource))})</td>
               <td>${pm.requiredWidthOuterMil} / ${pm.requiredWidthInnerMil}</td>
               <td>${escapeHtml(minW)}</td>
               <td>${escapeHtml(safeI)}</td>
@@ -402,6 +421,14 @@ export function formatAuditReportHtml(
         <thead><tr><th>网络</th><th>类别</th><th>设定电流</th><th>外/内要求(mil)</th><th>最窄实测</th><th>瓶颈载流</th><th>过孔(数/载流)</th><th>总长(mil)</th><th>状态</th></tr></thead>
         <tbody>${powerRows}</tbody>
       </table>
+      ${
+        report.powerMetrics.some((pm) => pm.currentSource === "inferred")
+          ? `<p class="meta"><strong>自动电流推算依据</strong>：${report.powerMetrics
+              .filter((pm) => pm.currentSource === "inferred")
+              .map((pm) => `<code>${escapeHtml(pm.net)}</code>：${escapeHtml(pm.currentReason ?? "板级拓扑推算")}`)
+              .join("；")}</p>`
+          : ""
+      }
     </section>
     <section>
       <h2>二、高速差分对长度、Skew 与解析阻抗参考</h2>

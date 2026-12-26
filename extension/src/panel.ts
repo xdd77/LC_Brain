@@ -298,12 +298,14 @@ function renderMetricsTab(): void {
   if (currentAudit.powerMetrics.length === 0) {
     pWrap.innerHTML = `<div class="empty">未识别到带走线的电源/地网络。</div>`;
   } else {
+    const srcLabel = (s?: string) =>
+      s === "override" ? "手动" : s === "inferred" ? "拓扑推算" : "默认";
     const rows = currentAudit.powerMetrics
       .map(
         (m) => `
         <tr>
           <td>${escapeHtml(m.net)}</td>
-          <td>${m.expectedCurrentA}A</td>
+          <td title="${escapeHtml(m.currentReason ?? "")}">${m.expectedCurrentA}A <span class="badge tier">${srcLabel(m.currentSource)}</span></td>
           <td>${m.requiredWidthOuterMil} / ${m.requiredWidthInnerMil}</td>
           <td>${m.minObservedWidthMil ?? "-"}</td>
           <td>${m.maxSafeCurrentA !== null ? `${m.maxSafeCurrentA}A` : "-"}</td>
