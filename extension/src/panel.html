@@ -401,7 +401,7 @@
       </div>
       <div class="controls">
         <select id="profileSelect" title="选择嘉立创工艺档位"></select>
-        <input id="powerInput" type="text" placeholder="可选：覆盖电流（留空自动推算，如 +5V=2.0）" title="留空即可直接体检！优先级：手动覆盖 > Type-C/多口USB拓扑自动推算 > 内置默认值(+5V=1.5A/+3V3=1A)" />
+        <input id="powerInput" type="text" placeholder="可选：自定义电流覆盖（留空用常规默认，如 +5V=2.0）" title="留空即可直接体检！工艺极限、拓扑、差分与丝印均零配置自动检测；电源载流默认按常规基线(+5V=1.5A/+3V3=1A/VBAT=2A)核算，特殊大电流场景可按需覆盖" />
         <button id="btnAudit" class="primary">开始体检</button>
       </div>
       <div class="demo-bar">

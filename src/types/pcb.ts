@@ -247,7 +247,7 @@ export interface DeltaDrcReport {
   safeToCommit: boolean;
 }
 
-export type PowerCurrentSource = "override" | "inferred" | "default";
+export type PowerCurrentSource = "override" | "default";
 
 export interface PowerNetMetric {
   net: string;

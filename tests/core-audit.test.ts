@@ -589,7 +589,7 @@ test("via ampacity bottleneck, Case 2 impedance estimation, waivers, score, and 
   assert.equal(html.includes('<script>alert("xss")</script>'), false);
 });
 
-test("power analyzer auto-infers 3.0A on Type-C boards and honors manual overrides", () => {
+test("power analyzer keeps universal default 1.5A on Type-C MCU boards and honors manual overrides", () => {
   const profile2L = getProcessProfile("jlc-2layer-free-1oz")!;
   const typeCSnap: BoardSnapshot = {
     capturedAt: "2026-12-26T00:00:00Z",
@@ -605,7 +605,7 @@ test("power analyzer auto-infers 3.0A on Type-C boards and honors manual overrid
         startY: 0,
         endX: 200,
         endY: 0,
-        lineWidth: 25, // Enough for default 1.5A (~20.7 mil), too narrow for inferred 3.0A (~53.7 mil)!
+        lineWidth: 25, // Sufficient for universal default 1.5A (~20.7 mil), triggers only when explicitly overridden to 3.0A
         primitiveLock: false,
       },
       {
@@ -639,22 +639,19 @@ test("power analyzer auto-infers 3.0A on Type-C boards and honors manual overrid
     differentialPairs: [],
   };
 
-  const inferredRes = analyzePowerAndProcess(typeCSnap, profile2L);
-  const p5vInferred = inferredRes.powerMetrics.find((m) => m.net === "+5V");
-  assert.ok(p5vInferred);
-  assert.equal(p5vInferred.expectedCurrentA, 3.0);
-  assert.equal(p5vInferred.currentSource, "inferred");
-  assert.match(p5vInferred.currentReason ?? "", /Type-C/);
-  const pwrFinding = inferredRes.findings.find((f) => f.id.startsWith("PWR-"));
-  assert.ok(pwrFinding);
-  assert.match(pwrFinding.message, /Type-C/);
+  const defaultRes = analyzePowerAndProcess(typeCSnap, profile2L);
+  const p5vDefault = defaultRes.powerMetrics.find((m) => m.net === "+5V");
+  assert.ok(p5vDefault);
+  assert.equal(p5vDefault.expectedCurrentA, 1.5);
+  assert.equal(p5vDefault.currentSource, "default");
+  assert.equal(defaultRes.findings.filter((f) => f.id.startsWith("PWR-")).length, 0);
 
   const overrideRes = analyzePowerAndProcess(typeCSnap, profile2L, {
-    powerOverrides: { "+5V": 1.2 },
+    powerOverrides: { "+5V": 3.0 },
   });
   const p5vOverride = overrideRes.powerMetrics.find((m) => m.net === "+5V");
   assert.ok(p5vOverride);
-  assert.equal(p5vOverride.expectedCurrentA, 1.2);
+  assert.equal(p5vOverride.expectedCurrentA, 3.0);
   assert.equal(p5vOverride.currentSource, "override");
-  assert.equal(overrideRes.findings.filter((f) => f.id.startsWith("PWR-")).length, 0);
+  assert.equal(overrideRes.findings.filter((f) => f.id.startsWith("PWR-")).length, 1);
 });

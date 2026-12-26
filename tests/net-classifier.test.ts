@@ -1,10 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {
-  classifyNets,
-  detectDifferentialPairCandidates,
-  inferBoardPowerCurrents,
-} from "../dist/rules/net-classifier.js";
+import { classifyNets, detectDifferentialPairCandidates } from "../dist/rules/net-classifier.js";
 
 test("detectDifferentialPairCandidates matches real USB hub board nets", () => {
   const nets = ["$1N29", "GND", "+5V", "CC1", "CC2", "DP1", "DM1", "DP2", "DM2", "DP", "DM"];
@@ -63,21 +59,4 @@ test("expanded power rails and RS485/LVDS differential pairs classify accurately
   assert.equal(byNet.get("RS485_A")?.diffPairPartner, "RS485_B");
   assert.equal(byNet.get("LVDS0P")?.category, "diff_pair");
   assert.equal(byNet.get("LVDS0P")?.diffPairPartner, "LVDS0N");
-});
-
-test("inferBoardPowerCurrents infers higher current for Type-C, multi-port USB Hub, and USB-PD", () => {
-  const typeCHints = inferBoardPowerCurrents(["GND", "+5V", "CC1", "CC2", "DP", "DM", "DP1", "DM1"]);
-  assert.equal(typeCHints["+5V"]?.currentA, 3.0);
-  assert.match(typeCHints["+5V"]?.reason ?? "", /Type-C/);
-
-  const multiHubHints = inferBoardPowerCurrents(["GND", "VBUS", "DP1", "DM1", "DP2", "DM2", "DP3", "DM3"]);
-  assert.equal(multiHubHints.VBUS?.currentA, 2.0);
-  assert.match(multiHubHints.VBUS?.reason ?? "", /3 组 USB 差分对/);
-
-  const pdHints = inferBoardPowerCurrents(["GND", "VBUS_PD", "SCL", "SDA"]);
-  assert.equal(pdHints.VBUS_PD?.currentA, 3.0);
-  assert.match(pdHints.VBUS_PD?.reason ?? "", /USB-PD/);
-
-  const plainHints = inferBoardPowerCurrents(["GND", "+5V", "CC1", "DP1", "DM1"]);
-  assert.deepEqual(plainHints, {});
 });
