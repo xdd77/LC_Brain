@@ -33,6 +33,10 @@ import {
   resolveEdaGlobal,
   undoAppliedBatchInEda,
 } from "./eda-runtime.js";
+import {
+  applyFixActionsToSnapshot,
+  renderPcbMinimapSvg,
+} from "./pcb-minimap.js";
 
 function escapeHtml(text: string): string {
   return text
@@ -73,7 +77,7 @@ function describeAction(a: FixAction): string {
     case "widen_line":
       return `加粗导线 ${a.primitiveId}（${a.net}：${a.beforeWidthMil} → ${a.targetWidthMil} mil）`;
     case "move_silkscreen":
-      return `挪移丝印 "${a.text}"（${a.primitiveId} → ${a.directionLabel}，间距 ${a.clearanceAfterMil} mil）`;
+      return `挪移丝印 "${a.text}"（${a.primitiveId} → ${a.directionLabel}，净空 ${a.clearanceAfterMil} mil）`;
   }
 }
 
@@ -86,21 +90,44 @@ let currentAudit: AuditReport | null = null;
 let currentPlan: FixPlan | null = null;
 let lastFixReport: FixExecutionReport | null = null;
 let lastAppliedBatch: FixActionResult[] = [];
+let sandboxUndoSnapshot: BoardSnapshot | null = null;
 let currentFilter = "all";
+let searchQuery = "";
 let currentFixLevel: FixLevel = "safe";
 let isDemoData = false;
+let displayedScore = 0;
+let scoreAnimFrame = 0;
 const selectedActionIds = new Set<string>();
 const waivedFindingIds = new Set<string>();
+const highlightedPrimIds = new Set<string>();
+const repairedPrimIds = new Set<string>();
 
-function byId<T extends HTMLElement>(id: string): T {
+function byId<T extends Element = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) throw new Error(`Missing element #${id}`);
-  return el as T;
+  return el as unknown as T;
 }
 
-function setStatus(text: string, kind: "normal" | "ok" | "err" = "normal"): void {
+function showToast(message: string, kind: "normal" | "ok" | "err" = "normal"): void {
+  const stack = byId("toastStack");
+  const item = document.createElement("div");
+  item.className = `toast ${kind === "normal" ? "" : kind}`;
+  item.textContent = message;
+  stack.appendChild(item);
+  setTimeout(() => {
+    item.style.opacity = "0";
+    item.style.transform = "translateY(6px)";
+    item.style.transition = "all 0.22s ease";
+    setTimeout(() => item.remove(), 240);
+  }, 2600);
+}
+
+function setStatus(
+  text: string,
+  kind: "normal" | "ok" | "err" | "scanning" = "normal",
+): void {
   const bar = byId("statusBar");
-  bar.classList.remove("ok", "err");
+  bar.classList.remove("ok", "err", "scanning");
   if (kind !== "normal") bar.classList.add(kind);
   byId("statusText").textContent = text;
 }
@@ -113,17 +140,79 @@ function refreshConnectionBadge(): void {
     connPill.classList.remove("offline");
     connPill.classList.add("live");
   } else {
-    connPill.textContent = "🧪 离线预览模式";
+    connPill.textContent = "🧪 离线沙盒模式";
     connPill.classList.remove("live");
     connPill.classList.add("offline");
   }
 }
 
+function updateTabIndicator(): void {
+  const activeBtn = document.querySelector<HTMLButtonElement>(".tab-btn.active");
+  const indicator = byId("tabIndicator");
+  if (!activeBtn) return;
+  indicator.style.width = `${activeBtn.offsetWidth}px`;
+  indicator.style.transform = `translateX(${activeBtn.offsetLeft}px)`;
+}
+
+function switchTab(target: string): void {
+  document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((b) => {
+    b.classList.toggle("active", b.dataset.tab === target);
+  });
+  ["findings", "fix", "metrics", "tools"].forEach((t) => {
+    byId(`tab-${t}`).classList.toggle("hidden", t !== target);
+  });
+  updateTabIndicator();
+}
+
+function animateScoreRing(targetScore: number, grade: string): void {
+  const ringBar = byId<SVGCircleElement>("scoreRingBar");
+  const numEl = byId("kpiScoreNum");
+  const gradeEl = byId("kpiScore");
+  const circumference = 2 * Math.PI * 18; // ~113.1
+  const clamped = Math.max(0, Math.min(100, targetScore));
+  const offset = circumference * (1 - clamped / 100);
+
+  const colorMap: Record<string, string> = {
+    A: "#10b981",
+    B: "#38bdf8",
+    C: "#f59e0b",
+    D: "#f43f5e",
+  };
+  ringBar.style.stroke = colorMap[grade] ?? "#38bdf8";
+  ringBar.style.strokeDasharray = `${circumference.toFixed(2)}`;
+  ringBar.style.strokeDashoffset = `${offset.toFixed(2)}`;
+  gradeEl.textContent = `${clamped} · 等级 ${grade}`;
+
+  if (scoreAnimFrame) cancelAnimationFrame(scoreAnimFrame);
+  const startVal = displayedScore;
+  const startTime = performance.now();
+  const duration = 560;
+
+  const step = (now: number): void => {
+    const t = Math.min(1, (now - startTime) / duration);
+    const eased = 1 - Math.pow(1 - t, 3);
+    const cur = Math.round(startVal + (clamped - startVal) * eased);
+    displayedScore = cur;
+    numEl.textContent = String(cur);
+    if (t < 1) {
+      scoreAnimFrame = requestAnimationFrame(step);
+    }
+  };
+  scoreAnimFrame = requestAnimationFrame(step);
+}
+
 function initHeader(): void {
   refreshConnectionBadge();
   if (typeof window !== "undefined") {
-    window.addEventListener("load", refreshConnectionBadge);
-    setTimeout(refreshConnectionBadge, 300);
+    window.addEventListener("load", () => {
+      refreshConnectionBadge();
+      updateTabIndicator();
+    });
+    window.addEventListener("resize", updateTabIndicator);
+    setTimeout(() => {
+      refreshConnectionBadge();
+      updateTabIndicator();
+    }, 260);
   }
 
   const select = byId<HTMLSelectElement>("profileSelect");
@@ -140,22 +229,43 @@ function updateKpis(): void {
   const scoreCard = byId("kpiScoreCard");
   scoreCard.classList.remove("grade-a", "grade-b", "grade-c", "grade-d");
   if (!currentAudit || !currentPlan) {
-    byId("kpiScore").textContent = "-";
+    byId("kpiScoreNum").textContent = "-";
+    byId("kpiScore").textContent = "待体检";
     byId("kpiTotal").textContent = "-";
     byId("kpiErr").textContent = "-";
     byId("kpiWarn").textContent = "-";
     byId("kpiFix").textContent = "-";
     byId("kpiSkip").textContent = "-";
+    byId("badgeFindings").textContent = "0";
+    byId("badgeFixes").textContent = "0";
     return;
   }
   const { healthScore, healthGrade } = currentAudit.summary;
-  byId("kpiScore").textContent = `${healthScore} · ${healthGrade}`;
   scoreCard.classList.add(`grade-${healthGrade.toLowerCase()}`);
+  animateScoreRing(healthScore, healthGrade);
+
   byId("kpiTotal").textContent = String(currentAudit.summary.totalFindings);
   byId("kpiErr").textContent = String(currentAudit.summary.bySeverity.error);
   byId("kpiWarn").textContent = String(currentAudit.summary.bySeverity.warning);
   byId("kpiFix").textContent = String(currentPlan.actions.length);
   byId("kpiSkip").textContent = String(currentPlan.skipped.length);
+  byId("badgeFindings").textContent = String(currentAudit.summary.totalFindings);
+  byId("badgeFixes").textContent = String(currentPlan.actions.length);
+  updateTabIndicator();
+}
+
+function renderMinimap(): void {
+  const stage = byId("minimapStage");
+  if (!currentSnapshot) {
+    stage.innerHTML = `<div style="color:var(--muted);font-size:11.5px;">载入 PCB 或示例沙盒后显示 2D 矢量拓扑雷达</div>`;
+    return;
+  }
+  stage.innerHTML = renderPcbMinimapSvg({
+    snapshot: currentSnapshot,
+    audit: currentAudit,
+    highlightedIds: highlightedPrimIds,
+    repairedIds: repairedPrimIds,
+  });
 }
 
 function renderFindings(): void {
@@ -168,15 +278,20 @@ function renderFindings(): void {
     clearBtn.classList.add("hidden");
   }
   if (!currentAudit) {
-    wrap.innerHTML = `<div class="empty">尚未运行体检。</div>`;
+    wrap.innerHTML = `<div class="empty">尚未运行体检。点击上方「⚡ 开始体检」或载入示例沙盒。</div>`;
     return;
   }
+  const q = searchQuery.trim().toLowerCase();
   const items = currentAudit.findings.filter((f) => {
-    if (currentFilter === "all") return true;
-    return f.severity === currentFilter || f.tier === currentFilter;
+    const passFilter =
+      currentFilter === "all" || f.severity === currentFilter || f.tier === currentFilter;
+    if (!passFilter) return false;
+    if (!q) return true;
+    const hay = `${f.id} ${f.net ?? ""} ${f.primitiveId ?? ""} ${f.message} ${f.recommendation}`.toLowerCase();
+    return hay.includes(q);
   });
   if (items.length === 0) {
-    wrap.innerHTML = `<div class="empty">当前筛选条件下无隐患。</div>`;
+    wrap.innerHTML = `<div class="empty">当前筛选条件下无隐患 🎉</div>`;
     return;
   }
   const tierMap: Record<string, string> = {
@@ -185,21 +300,23 @@ function renderFindings(): void {
     manual_review: "三档·人工复核",
   };
   wrap.innerHTML = items
-    .map((f) => {
+    .map((f, idx) => {
       const posText = f.position
         ? `(${f.position.x.toFixed(1)}, ${f.position.y.toFixed(1)}) mil`
         : "";
+      const isSelected = Boolean(f.primitiveId && highlightedPrimIds.has(f.primitiveId));
       const focusBtn = f.primitiveId
         ? `<button class="sm" data-focus-ids="${escapeHtml(f.primitiveId)}">🎯 定位高亮</button>`
         : "";
-      const waiveBtn = `<button class="sm" data-waive-id="${escapeHtml(f.id)}">忽略</button>`;
+      const waiveBtn = `<button class="sm ghost" data-waive-id="${escapeHtml(f.id)}">忽略</button>`;
       return `
-        <div class="card">
+        <div class="card sev-${escapeHtml(f.severity)} ${isSelected ? "is-selected" : ""}" style="--idx:${Math.min(idx, 12)}" data-card-prim="${escapeHtml(f.primitiveId ?? "")}">
           <div class="card-head">
             <div class="card-meta">
               <span class="badge ${escapeHtml(f.severity)}">${escapeHtml(f.id)}</span>
               <span class="badge tier">${escapeHtml(tierMap[f.tier] ?? f.tier)}</span>
               ${f.net ? `<span>${escapeHtml(f.net)}</span>` : ""}
+              ${f.primitiveId ? `<span>#${escapeHtml(f.primitiveId)}</span>` : ""}
               ${posText ? `<span>${escapeHtml(posText)}</span>` : ""}
             </div>
             <div class="btn-group">${focusBtn}${waiveBtn}</div>
@@ -218,7 +335,9 @@ function renderFixTab(): void {
   const applyBtn = byId<HTMLButtonElement>("btnApplyFix");
   const undoBtn = byId<HTMLButtonElement>("btnUndoFix");
 
-  undoBtn.disabled = !getHost() || lastAppliedBatch.length === 0;
+  const canLiveUndo = Boolean(getHost() && !isDemoData && lastAppliedBatch.length > 0);
+  const canSandboxUndo = Boolean((!getHost() || isDemoData) && sandboxUndoSnapshot !== null);
+  undoBtn.disabled = !(canLiveUndo || canSandboxUndo);
 
   if (!currentPlan) {
     planWrap.innerHTML = `<div class="empty">运行体检后自动生成分级修复计划。</div>`;
@@ -228,11 +347,11 @@ function renderFixTab(): void {
   }
 
   if (currentPlan.actions.length === 0) {
-    planWrap.innerHTML = `<div class="empty">当前无需自动修复或规则写回动作。</div>`;
+    planWrap.innerHTML = `<div class="empty">✅ 当前无待执行的自动修复或规则写回动作。</div>`;
     applyBtn.disabled = true;
   } else {
     planWrap.innerHTML = currentPlan.actions
-      .map((a) => {
+      .map((a, idx) => {
         const checked = selectedActionIds.has(a.id) ? "checked" : "";
         const primId =
           a.kind === "widen_line" || a.kind === "move_silkscreen" ? a.primitiveId : "";
@@ -240,7 +359,7 @@ function renderFixTab(): void {
           ? `<button class="sm" data-focus-ids="${escapeHtml(primId)}">🎯 定位</button>`
           : "";
         return `
-          <div class="card">
+          <div class="card sev-info" style="--idx:${Math.min(idx, 10)}" data-card-prim="${escapeHtml(primId)}">
             <div class="card-head">
               <label class="action-item">
                 <input type="checkbox" data-action-id="${escapeHtml(a.id)}" ${checked} />
@@ -263,13 +382,13 @@ function renderFixTab(): void {
     skipWrap.innerHTML = `<div class="empty">无被 2D 几何预检拦截或锁定的图元。</div>`;
   } else {
     skipWrap.innerHTML = currentPlan.skipped
-      .map((s) => {
+      .map((s, idx) => {
         const dualIds = s.limitingObstacleId
           ? `${s.primitiveId},${s.limitingObstacleId}`
           : s.primitiveId;
-        const btnText = s.limitingObstacleId ? "🎯 高亮冲突双方" : "🎯 定位";
+        const btnText = s.limitingObstacleId ? "🎯 双高亮冲突双方" : "🎯 定位";
         return `
-          <div class="card">
+          <div class="card sev-warning" style="--idx:${Math.min(idx, 10)}" data-card-prim="${escapeHtml(dualIds)}">
             <div class="card-head">
               <div class="card-meta">
                 <span class="badge warning">已拦截保护</span>
@@ -376,6 +495,7 @@ function renderReport(): void {
 
 function renderAll(): void {
   updateKpis();
+  renderMinimap();
   renderFindings();
   renderFixTab();
   renderMetricsTab();
@@ -385,10 +505,15 @@ function renderAll(): void {
 function applySnapshotAnalysis(
   snapshot: BoardSnapshot,
   demoMode: boolean,
-  resetWaivers = false,
+  options: { resetWaivers?: boolean; preserveUndo?: boolean } = {},
 ): void {
-  if (resetWaivers) {
+  if (options.resetWaivers) {
     waivedFindingIds.clear();
+    highlightedPrimIds.clear();
+  }
+  if (!options.preserveUndo) {
+    sandboxUndoSnapshot = null;
+    repairedPrimIds.clear();
   }
   isDemoData = demoMode;
   currentSnapshot = snapshot;
@@ -404,12 +529,14 @@ function applySnapshotAnalysis(
   for (const a of currentPlan.actions) {
     selectedActionIds.add(a.id);
   }
-  lastFixReport = null;
-  byId("execLog").classList.add("hidden");
+  if (!options.preserveUndo) {
+    lastFixReport = null;
+    byId("execLog").classList.add("hidden");
+  }
   byId("boardMeta").textContent = `${snapshot.projectName ?? snapshot.documentUuid} · ${snapshot.lines.length} 线 / ${snapshot.pads.length} 焊盘`;
   renderAll();
   setStatus(
-    `${demoMode ? "[演示/离线] " : ""}体检完成：评分 ${currentAudit.summary.healthScore}/100 (${currentAudit.summary.healthGrade}) · 共 ${currentAudit.summary.totalFindings} 项隐患，修复计划 ${currentPlan.actions.length} 项，几何拦截 ${currentPlan.skipped.length} 项。`,
+    `${demoMode ? "[沙盒] " : ""}体检完成：评分 ${currentAudit.summary.healthScore}/100 (${currentAudit.summary.healthGrade}) · ${currentAudit.summary.totalFindings} 项隐患 · 可安全修复 ${currentPlan.actions.length} 项 · 几何拦截 ${currentPlan.skipped.length} 项`,
     currentAudit.summary.bySeverity.error > 0 ? "normal" : "ok",
   );
 }
@@ -417,20 +544,24 @@ function applySnapshotAnalysis(
 async function runLiveAudit(): Promise<void> {
   const host = getHost();
   if (!host) {
-    setStatus("当前为离线预览环境，请点击上方“演示快照”按钮体验，或导入到嘉立创 EDA 中运行。", "err");
+    setStatus("当前为离线沙盒环境，请点击上方“示例沙盒”按钮体验实时自动修板与 2D 雷达，或在嘉立创 EDA 中打开。", "err");
+    showToast("离线模式下请点击「样例 1/2/3」或导入快照 JSON", "err");
     return;
   }
   try {
-    setStatus("正在读取当前 PCB 拓扑与 DRC 状态...");
+    setStatus("正在扫描当前 PCB 几何拓扑与 DRC 状态...", "scanning");
     const snapshot = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
-    applySnapshotAnalysis(snapshot, false);
+    applySnapshotAnalysis(snapshot, false, { resetWaivers: true });
+    showToast(`已完成 ${snapshot.projectName ?? "当前 PCB"} 深度体检`, "ok");
   } catch (err) {
-    setStatus(err instanceof Error ? err.message : String(err), "err");
+    const msg = err instanceof Error ? err.message : String(err);
+    setStatus(msg, "err");
+    showToast(msg, "err");
   }
 }
 
 async function handleApplySelectedFixes(): Promise<void> {
-  if (!currentPlan) return;
+  if (!currentPlan || !currentSnapshot) return;
   const pickedActions = currentPlan.actions.filter((a) => selectedActionIds.has(a.id));
   if (pickedActions.length === 0) return;
   const subPlan: FixPlan = { ...currentPlan, actions: pickedActions };
@@ -440,31 +571,50 @@ async function handleApplySelectedFixes(): Promise<void> {
 
   const host = getHost();
   if (!host || isDemoData) {
-    const dryReport = await executeFixPlanTransactional(
-      subPlan,
-      {
-        async runDrc() {
-          throw new Error("dry-run");
-        },
-        async createDifferentialPair() {
-          return false;
-        },
-        async createNetClass() {
-          return false;
-        },
-        async modifyLineWidth() {
-          return null;
-        },
-        async modifySilkscreen() {
-          return null;
-        },
+    // Live Interactive Sandbox Auto-Fix: visually mutate the in-memory board, update 2D SVG minimap & health score, and allow 1-click undo!
+    const scoreBefore = currentAudit?.summary.healthScore ?? 0;
+    sandboxUndoSnapshot = currentSnapshot;
+    const { nextSnapshot, touchedIds } = applyFixActionsToSnapshot(currentSnapshot, pickedActions);
+
+    repairedPrimIds.clear();
+    highlightedPrimIds.clear();
+    for (const id of touchedIds) {
+      repairedPrimIds.add(id);
+      highlightedPrimIds.add(id);
+    }
+
+    const sandboxResults: FixActionResult[] = pickedActions.map((action) => ({
+      action,
+      status: "applied",
+      detail: "[沙盒实时应用] 已更新内存拓扑与 2D 雷达视图（实机运行将执行 DRC 事务自动回滚校验）",
+    }));
+    const sandboxReport: FixExecutionReport = {
+      executedAt: new Date().toISOString(),
+      dryRun: false,
+      profileId: subPlan.profileId,
+      level: subPlan.level,
+      drcBeforeCount: currentSnapshot.drc?.violations.length ?? 0,
+      drcAfterCount: currentSnapshot.drc?.violations.length ?? 0,
+      summary: {
+        totalPlanned: pickedActions.length,
+        applied: pickedActions.length,
+        rolledBack: 0,
+        failed: 0,
+        dryRun: 0,
+        skipped: subPlan.skipped.length,
       },
-      { dryRun: true },
-    );
-    lastFixReport = dryReport;
-    logBox.textContent = `🧪 [Dry-Run 预演] 已验证 ${dryReport.summary.totalPlanned} 项计划动作（演示快照或离线环境不修改画布）。`;
+      results: sandboxResults,
+      skipped: subPlan.skipped,
+    };
+
+    applySnapshotAnalysis(nextSnapshot, true, { preserveUndo: true });
+    lastFixReport = sandboxReport;
+    const scoreAfter = currentAudit?.summary.healthScore ?? scoreBefore;
+    logBox.textContent = `✨ [沙盒实时修板完成] 已应用 ${pickedActions.length} 项修复！健康评分 ${scoreBefore} → ${scoreAfter} 分（上方 2D 雷达图中绿色发光处即为自动加粗/避障挪移后的图元；点击「↩️ 一键撤销」可瞬时还原）。`;
+    renderFixTab();
     renderReport();
-    setStatus("已完成预演计划校验（在实机 PCB 上点击将触发真实事务写入与 DRC 回滚护栏）。", "ok");
+    setStatus(`沙盒修板完成：应用 ${pickedActions.length} 项，评分 ${scoreBefore} → ${scoreAfter}。`, "ok");
+    showToast(`已自动修复 ${pickedActions.length} 项（评分 ${scoreBefore} → ${scoreAfter}）`, "ok");
     return;
   }
 
@@ -481,34 +631,90 @@ async function handleApplySelectedFixes(): Promise<void> {
   }
 
   try {
-    setStatus("正在执行事务式修复并逐项复核 DRC...");
+    setStatus("正在执行事务式修复并逐项复核 DRC...", "scanning");
     const adapter = createEdaMutationAdapter(host);
     const report = await executeFixPlanTransactional(subPlan, adapter, { dryRun: false });
-    lastFixReport = report;
     lastAppliedBatch = report.results.filter((r) => r.status === "applied");
-    logBox.textContent = `执行完成：应用 ${report.summary.applied} 项 · 自动回滚 ${report.summary.rolledBack} 项 · 失败 ${report.summary.failed} 项 · DRC ${report.drcBeforeCount} → ${report.drcAfterCount}`;
+
+    repairedPrimIds.clear();
+    for (const r of lastAppliedBatch) {
+      if (r.action.kind === "widen_line" || r.action.kind === "move_silkscreen") {
+        repairedPrimIds.add(r.action.primitiveId);
+      }
+    }
+
+    // Re-extract live board so 2D minimap & health score immediately reflect real canvas changes!
+    const refreshedSnap = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
+    applySnapshotAnalysis(refreshedSnap, false, { preserveUndo: true });
+    lastFixReport = report;
+    logBox.classList.remove("hidden");
+    logBox.textContent = `✅ 实机事务执行完成：应用 ${report.summary.applied} 项 · 自动回滚 ${report.summary.rolledBack} 项 · 失败 ${report.summary.failed} 项 · DRC ${report.drcBeforeCount} → ${report.drcAfterCount}`;
     renderFixTab();
     renderReport();
-    setStatus("事务修复完成，可随时点击“一键撤销上次修复”还原图形改动。", "ok");
+    setStatus("实机事务修复完成，可随时点击“一键撤销上次修复”还原图形改动。", "ok");
+    showToast(`实机修复完成：成功应用 ${report.summary.applied} 项`, "ok");
   } catch (err) {
-    setStatus(`修复执行失败：${err instanceof Error ? err.message : String(err)}`, "err");
+    const msg = err instanceof Error ? err.message : String(err);
+    setStatus(`修复执行失败：${msg}`, "err");
+    showToast(`修复失败：${msg}`, "err");
   }
 }
 
 async function handleUndoLastBatch(): Promise<void> {
   const host = getHost();
+  if ((!host || isDemoData) && sandboxUndoSnapshot) {
+    const prev = sandboxUndoSnapshot;
+    sandboxUndoSnapshot = null;
+    repairedPrimIds.clear();
+    highlightedPrimIds.clear();
+    applySnapshotAnalysis(prev, true, { preserveUndo: false });
+    const logBox = byId("execLog");
+    logBox.classList.remove("hidden");
+    logBox.textContent = "↩️ 已一键撤销沙盒修改，所有导线宽度、丝印坐标与规则已精确还原。";
+    setStatus("已撤销沙盒修改并还原至修复前状态。", "ok");
+    showToast("已一键撤销修复并还原状态", "ok");
+    return;
+  }
+
   if (!host || lastAppliedBatch.length === 0) return;
   try {
-    setStatus("正在批量撤销上次图形修改并回读校验...");
+    setStatus("正在批量撤销上次图形修改并回读校验...", "scanning");
     const undoRes = await undoAppliedBatchInEda(host, lastAppliedBatch);
-    byId("execLog").classList.remove("hidden");
-    byId("execLog").textContent = `批量撤销完成：成功还原 ${undoRes.revertedCount} 项，失败 ${undoRes.failedCount} 项。\n${undoRes.details.join("；")}`;
     lastAppliedBatch = [];
+    repairedPrimIds.clear();
+    const refreshedSnap = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
+    applySnapshotAnalysis(refreshedSnap, false, { preserveUndo: true });
+    byId("execLog").classList.remove("hidden");
+    byId("execLog").textContent = `↩️ 批量撤销完成：成功还原 ${undoRes.revertedCount} 项，失败 ${undoRes.failedCount} 项。\n${undoRes.details.join("；")}`;
     renderFixTab();
     setStatus(`已撤销 ${undoRes.revertedCount} 项图形修改。`, undoRes.failedCount > 0 ? "err" : "ok");
+    showToast(`已撤销 ${undoRes.revertedCount} 项图形修改`, undoRes.failedCount > 0 ? "err" : "ok");
   } catch (err) {
-    setStatus(`撤销失败：${err instanceof Error ? err.message : String(err)}`, "err");
+    const msg = err instanceof Error ? err.message : String(err);
+    setStatus(`撤销失败：${msg}`, "err");
+    showToast(`撤销失败：${msg}`, "err");
   }
+}
+
+function focusAndHighlightIds(ids: string[]): void {
+  const cleanIds = ids.map((x) => x.trim()).filter(Boolean);
+  if (cleanIds.length === 0) return;
+  highlightedPrimIds.clear();
+  for (const id of cleanIds) highlightedPrimIds.add(id);
+  renderMinimap();
+  renderFindings();
+
+  const host = getHost();
+  if (!host || isDemoData) {
+    const msg = `已在 2D 雷达高亮定位：${cleanIds.join(" ⇄ ")}（实机模式下同步飞屏框选 PCB 画布）`;
+    setStatus(msg, "ok");
+    byId("minimapHud").textContent = `🎯 已锁定：${cleanIds.join(" ⇄ ")}`;
+    return;
+  }
+  void focusPrimitivesInEda(host, cleanIds).then((r) => {
+    setStatus(r.message, r.ok ? "ok" : "err");
+    byId("minimapHud").textContent = r.message;
+  });
 }
 
 function updateCalc(): void {
@@ -562,9 +768,17 @@ function updateImpedanceCalc(): void {
 
 function bindEvents(): void {
   byId("btnAudit").addEventListener("click", () => void runLiveAudit());
+  byId("btnToggleRadar").addEventListener("click", () => {
+    const drawer = byId("radarDrawer");
+    drawer.classList.toggle("collapsed");
+  });
+
   byId("btnDemo1").addEventListener("click", () => {
     try {
-      applySnapshotAnalysis(case1Json as unknown as BoardSnapshot, true, true);
+      byId<HTMLSelectElement>("profileSelect").value = "jlc-2layer-free-1oz";
+      byId<HTMLInputElement>("powerInput").value = "+5V=2.0";
+      applySnapshotAnalysis(case1Json as unknown as BoardSnapshot, true, { resetWaivers: true });
+      showToast("已载入样例 1（可切到「安全修板」点击应用体验实时加粗与避障动画）", "ok");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }
@@ -572,18 +786,24 @@ function bindEvents(): void {
   byId("btnDemo2").addEventListener("click", () => {
     try {
       byId<HTMLSelectElement>("profileSelect").value = "jlc-4layer-std-1oz";
-      applySnapshotAnalysis(case2Json as unknown as BoardSnapshot, true, true);
+      byId<HTMLInputElement>("powerInput").value = "";
+      applySnapshotAnalysis(case2Json as unknown as BoardSnapshot, true, { resetWaivers: true });
+      showToast("已载入样例 2（四层板 7628 差分阻抗与 Skew 分析）", "ok");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }
   });
   byId("btnDemo3").addEventListener("click", () => {
     try {
-      applySnapshotAnalysis(case3Json as unknown as BoardSnapshot, true, true);
+      byId<HTMLSelectElement>("profileSelect").value = "jlc-2layer-free-1oz";
+      byId<HTMLInputElement>("powerInput").value = "+5V=2.0";
+      applySnapshotAnalysis(case3Json as unknown as BoardSnapshot, true, { resetWaivers: true });
+      showToast("已载入样例 3（2D 几何避障拦截 + 双对象冲突高亮）", "ok");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }
   });
+
   byId("btnImportSnapshot").addEventListener("click", () => {
     byId<HTMLInputElement>("fileSnapshotInput").click();
   });
@@ -597,13 +817,17 @@ function bindEvents(): void {
       if (!parsed || !Array.isArray(parsed.lines) || !Array.isArray(parsed.pads)) {
         throw new Error("无效的 BoardSnapshot JSON（缺少 lines 或 pads 数组）。");
       }
-      applySnapshotAnalysis(parsed, true, true);
+      applySnapshotAnalysis(parsed, true, { resetWaivers: true });
+      showToast(`已导入快照 ${file.name}`, "ok");
     } catch (err) {
-      setStatus(`导入快照失败：${err instanceof Error ? err.message : String(err)}`, "err");
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatus(`导入快照失败：${msg}`, "err");
+      showToast(`导入失败：${msg}`, "err");
     } finally {
       input.value = "";
     }
   });
+
   byId("btnApplyFix").addEventListener("click", () => void handleApplySelectedFixes());
   byId("btnUndoFix").addEventListener("click", () => void handleUndoLastBatch());
 
@@ -630,14 +854,20 @@ function bindEvents(): void {
   byId("btnClearWaivers").addEventListener("click", () => {
     waivedFindingIds.clear();
     if (currentSnapshot) {
-      applySnapshotAnalysis(currentSnapshot, isDemoData, false);
+      applySnapshotAnalysis(currentSnapshot, isDemoData, { preserveUndo: true });
+      showToast("已恢复全部忽略项", "ok");
     }
+  });
+
+  byId<HTMLInputElement>("findingSearchInput").addEventListener("input", (ev) => {
+    searchQuery = (ev.target as HTMLInputElement).value;
+    renderFindings();
   });
 
   byId("profileSelect").addEventListener("change", () => {
     if (currentSnapshot) {
       try {
-        applySnapshotAnalysis(currentSnapshot, isDemoData);
+        applySnapshotAnalysis(currentSnapshot, isDemoData, { preserveUndo: true });
       } catch (err) {
         setStatus(err instanceof Error ? err.message : String(err), "err");
       }
@@ -646,12 +876,7 @@ function bindEvents(): void {
 
   document.querySelectorAll<HTMLButtonElement>(".tab-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = btn.dataset.tab;
-      document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      ["findings", "fix", "metrics", "tools"].forEach((t) => {
-        byId(`tab-${t}`).classList.toggle("hidden", t !== target);
-      });
+      if (btn.dataset.tab) switchTab(btn.dataset.tab);
     });
   });
 
@@ -659,31 +884,42 @@ function bindEvents(): void {
     const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-filter]");
     if (!btn || !btn.dataset.filter) return;
     currentFilter = btn.dataset.filter;
-    document.querySelectorAll("#filterRow .chip").forEach((c) => c.classList.remove("active"));
+    document.querySelectorAll("#filterRow .chip[data-filter]").forEach((c) => c.classList.remove("active"));
     btn.classList.add("active");
     renderFindings();
+  });
+
+  // Minimap hover & click interactivity
+  const stage = byId("minimapStage");
+  stage.addEventListener("mouseover", (ev) => {
+    const target = (ev.target as Element).closest("[data-prim-info]");
+    if (target) {
+      const info = target.getAttribute("data-prim-info");
+      if (info) byId("minimapHud").textContent = info;
+    }
+  });
+  stage.addEventListener("click", (ev) => {
+    const target = (ev.target as Element).closest("[data-prim-id]");
+    const id = target?.getAttribute("data-prim-id");
+    if (id) {
+      focusAndHighlightIds([id]);
+    }
   });
 
   document.addEventListener("click", (ev) => {
     const waiveBtn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-waive-id]");
     if (waiveBtn?.dataset.waiveId) {
-      waivedFindingIds.add(waiveBtn.dataset.waiveId);
+      const id = waiveBtn.dataset.waiveId;
+      waivedFindingIds.add(id);
       if (currentSnapshot) {
-        applySnapshotAnalysis(currentSnapshot, isDemoData, false);
+        applySnapshotAnalysis(currentSnapshot, isDemoData, { preserveUndo: true });
+        showToast(`已忽略 ${id}`, "normal");
       }
       return;
     }
     const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-focus-ids]");
     if (!btn || !btn.dataset.focusIds) return;
-    const ids = btn.dataset.focusIds.split(",");
-    const host = getHost();
-    if (!host || isDemoData) {
-      setStatus(`[离线预览] 将在嘉立创 EDA 画布高亮选中：${ids.join(" ⇄ ")}`, "ok");
-      return;
-    }
-    void focusPrimitivesInEda(host, ids).then((r) => {
-      setStatus(r.message, r.ok ? "ok" : "err");
-    });
+    focusAndHighlightIds(btn.dataset.focusIds.split(","));
   });
 
   byId("fixPlanList").addEventListener("change", (ev) => {
@@ -692,6 +928,24 @@ function bindEvents(): void {
     if (cb.checked) selectedActionIds.add(cb.dataset.actionId);
     else selectedActionIds.delete(cb.dataset.actionId);
     byId<HTMLButtonElement>("btnApplyFix").disabled = selectedActionIds.size === 0;
+  });
+
+  // Keyboard shortcuts (1..4 tabs, / search)
+  document.addEventListener("keydown", (ev) => {
+    const tag = (ev.target as HTMLElement)?.tagName;
+    if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") {
+      if (ev.key === "Escape") (ev.target as HTMLElement).blur();
+      return;
+    }
+    if (ev.key === "1") switchTab("findings");
+    else if (ev.key === "2") switchTab("fix");
+    else if (ev.key === "3") switchTab("metrics");
+    else if (ev.key === "4") switchTab("tools");
+    else if (ev.key === "/") {
+      ev.preventDefault();
+      switchTab("findings");
+      byId<HTMLInputElement>("findingSearchInput").focus();
+    }
   });
 
   ["calcCurrent", "calcCopper", "calcTemp", "calcLayer"].forEach((id) => {
@@ -711,6 +965,7 @@ function bindEvents(): void {
     byId<HTMLInputElement>("impEr").value = "4.4";
     byId<HTMLInputElement>("impTarget").value = "90";
     updateImpedanceCalc();
+    showToast("已套用嘉立创四层板 JLC04161H-7628 参数", "ok");
   });
 
   byId("btnCopyMd").addEventListener("click", async () => {
@@ -718,8 +973,10 @@ function bindEvents(): void {
     try {
       await navigator.clipboard.writeText(text);
       setStatus("报告 Markdown 已复制到剪贴板。", "ok");
+      showToast("Markdown 报告已复制到剪贴板", "ok");
     } catch {
       setStatus("复制失败，请手动选中报告文本复制。", "err");
+      showToast("复制失败，请手动选中复制", "err");
     }
   });
 
@@ -732,6 +989,7 @@ function bindEvents(): void {
     a.download = "lc-brain-audit-report.md";
     a.click();
     URL.revokeObjectURL(url);
+    showToast("已导出 lc-brain-audit-report.md", "ok");
   });
 
   byId("btnDownloadHtml").addEventListener("click", () => {
@@ -745,6 +1003,7 @@ function bindEvents(): void {
     a.click();
     URL.revokeObjectURL(url);
     setStatus("已导出可打印 HTML5 报告 lc-brain-audit-report.html。", "ok");
+    showToast("已导出可打印 HTML5 报告", "ok");
   });
 }
 
@@ -752,3 +1011,4 @@ initHeader();
 bindEvents();
 updateCalc();
 updateImpedanceCalc();
+renderMinimap();

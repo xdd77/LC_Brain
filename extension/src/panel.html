@@ -3,44 +3,90 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LC-Brain 智能规则体检与事务修板</title>
+  <title>LC-Brain 智能规则体检与事务修板工作台</title>
   <style>
     :root {
-      --bg: #0b1120;
-      --surface: #131c31;
-      --surface-2: #1b2740;
-      --border: #2a3a58;
-      --text: #e2e8f0;
-      --muted: #94a3b8;
+      --bg-0: #060a13;
+      --bg-1: #0b1120;
+      --surface: rgba(19, 28, 49, 0.78);
+      --surface-solid: #121b2f;
+      --surface-2: rgba(30, 42, 68, 0.72);
+      --surface-hover: rgba(38, 54, 86, 0.85);
+      --border: rgba(148, 163, 184, 0.16);
+      --border-strong: rgba(56, 189, 248, 0.42);
+      --text: #f1f5f9;
+      --text-2: #cbd5e1;
+      --muted: #8b9bb4;
       --accent: #38bdf8;
+      --accent-2: #0284c7;
       --amber: #f59e0b;
       --green: #10b981;
       --red: #f43f5e;
-      --radius: 8px;
-      --font: "Segoe UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
-      --mono: "Cascadia Code", "JetBrains Mono", Consolas, monospace;
+      --radius-lg: 12px;
+      --radius: 9px;
+      --radius-sm: 6px;
+      --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+      --font: "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
     }
     * { box-sizing: border-box; }
+    ::-webkit-scrollbar { width: 6px; height: 6px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: rgba(148, 163, 184, 0.22); border-radius: 999px; }
+    ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.4); }
+
     html, body {
       margin: 0;
       padding: 0;
-      background: var(--bg);
+      height: 100%;
       color: var(--text);
       font-family: var(--font);
       font-size: 12.5px;
-      line-height: 1.45;
-      height: 100%;
+      line-height: 1.48;
+      background-color: var(--bg-0);
+      background-image:
+        radial-gradient(110% 70% at 12% -8%, rgba(56, 189, 248, 0.14), transparent 55%),
+        radial-gradient(90% 55% at 92% -10%, rgba(16, 185, 129, 0.10), transparent 50%),
+        linear-gradient(180deg, #080d19 0%, #0b1120 100%);
+      -webkit-font-smoothing: antialiased;
     }
+
+    @keyframes pulseDot {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.65); }
+      50% { box-shadow: 0 0 0 6px rgba(56, 189, 248, 0); }
+    }
+    @keyframes cardRise {
+      from { opacity: 0; transform: translateY(7px); }
+      to { opacity: 1; transform: translateY(0); }
+    }
+    @keyframes radarPing {
+      0% { stroke-opacity: 0.95; transform: scale(0.88); }
+      70% { stroke-opacity: 0.25; transform: scale(1.18); }
+      100% { stroke-opacity: 0.95; transform: scale(0.88); }
+    }
+    @keyframes toastIn {
+      from { opacity: 0; transform: translateY(10px) scale(0.96); }
+      to { opacity: 1; transform: translateY(0) scale(1); }
+    }
+    @keyframes shimmerSweep {
+      0% { background-position: -180% 0; }
+      100% { background-position: 180% 0; }
+    }
+
     .app {
       display: flex;
       flex-direction: column;
       height: 100vh;
       overflow: hidden;
     }
+
     .topbar {
-      padding: 10px 12px;
-      background: var(--surface);
+      padding: 10px 14px 9px;
+      background: rgba(12, 19, 34, 0.84);
+      backdrop-filter: blur(14px);
       border-bottom: 1px solid var(--border);
+      box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
+      z-index: 10;
     }
     .brand-row {
       display: flex;
@@ -54,99 +100,161 @@
       align-items: center;
       gap: 8px;
       font-weight: 700;
-      font-size: 14px;
+      font-size: 13.5px;
       letter-spacing: 0.2px;
     }
+    .brand-logo {
+      width: 22px;
+      height: 22px;
+      border-radius: 6px;
+      background: linear-gradient(135deg, rgba(56, 189, 248, 0.24), rgba(16, 185, 129, 0.22));
+      border: 1px solid rgba(56, 189, 248, 0.45);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      box-shadow: 0 0 14px rgba(56, 189, 248, 0.22);
+    }
     .brand-dot {
-      width: 10px;
-      height: 10px;
+      width: 8px;
+      height: 8px;
       border-radius: 50%;
       background: var(--accent);
-      box-shadow: 0 0 8px rgba(56, 189, 248, 0.7);
+      animation: pulseDot 2.4s infinite;
     }
     .version-tag {
       font-family: var(--mono);
-      font-size: 11px;
-      color: var(--muted);
-      background: var(--surface-2);
-      padding: 1px 6px;
-      border-radius: 4px;
-      border: 1px solid var(--border);
+      font-size: 10.5px;
+      font-weight: 600;
+      color: #7dd3fc;
+      background: rgba(56, 189, 248, 0.1);
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid rgba(56, 189, 248, 0.26);
+    }
+    .top-actions {
+      display: flex;
+      align-items: center;
+      gap: 6px;
     }
     .conn-pill {
       font-size: 11px;
-      padding: 2px 8px;
+      font-weight: 600;
+      padding: 2px 9px;
       border-radius: 999px;
       background: var(--surface-2);
       border: 1px solid var(--border);
       white-space: nowrap;
+      transition: all 0.25s var(--ease-out);
     }
-    .conn-pill.live { color: #6ee7b7; border-color: rgba(16, 185, 129, 0.45); }
-    .conn-pill.offline { color: #fcd34d; border-color: rgba(245, 158, 11, 0.45); }
+    .conn-pill.live {
+      color: #6ee7b7;
+      background: rgba(16, 185, 129, 0.12);
+      border-color: rgba(16, 185, 129, 0.4);
+    }
+    .conn-pill.offline {
+      color: #fcd34d;
+      background: rgba(245, 158, 11, 0.1);
+      border-color: rgba(245, 158, 11, 0.35);
+    }
+
     .controls {
       display: grid;
-      grid-template-columns: 1.2fr 1fr auto;
-      gap: 6px;
+      grid-template-columns: 1.25fr 1fr auto;
+      gap: 7px;
       align-items: center;
     }
     select, input[type="text"], input[type="number"] {
-      background: var(--bg);
+      background: rgba(7, 11, 21, 0.78);
       color: var(--text);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 8px;
+      border-radius: var(--radius-sm);
+      padding: 6px 9px;
       font-size: 12px;
       font-family: var(--font);
       width: 100%;
+      transition: border-color 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
     }
     select:focus, input:focus {
       outline: none;
       border-color: var(--accent);
+      box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.16);
     }
+
     button {
       cursor: pointer;
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       background: var(--surface-2);
       color: var(--text);
-      padding: 6px 10px;
+      padding: 6px 11px;
       font-size: 12px;
       font-family: var(--font);
       font-weight: 600;
-      transition: background 0.15s, border-color 0.15s, opacity 0.15s;
+      transition: transform 0.14s var(--ease-out), background 0.18s var(--ease-out), border-color 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out), opacity 0.15s;
       white-space: nowrap;
     }
-    button:hover:not(:disabled) { border-color: var(--accent); background: #223354; }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button.primary {
-      background: linear-gradient(135deg, #0284c7, #0369a1);
-      border-color: #0ea5e9;
-      color: #fff;
+    button:hover:not(:disabled) {
+      border-color: var(--border-strong);
+      background: var(--surface-hover);
+      transform: translateY(-0.5px);
     }
-    button.primary:hover:not(:disabled) { background: linear-gradient(135deg, #0ea5e9, #0284c7); }
-    button.success {
-      background: linear-gradient(135deg, #059669, #047857);
-      border-color: #10b981;
+    button:active:not(:disabled) {
+      transform: translateY(0) scale(0.975);
+    }
+    button:disabled { opacity: 0.42; cursor: not-allowed; }
+    button.primary {
+      background: linear-gradient(135deg, #0ea5e9 0%, #0284c7 100%);
+      border-color: rgba(125, 211, 252, 0.45);
       color: #fff;
+      box-shadow: 0 4px 14px rgba(2, 132, 199, 0.32);
+    }
+    button.primary:hover:not(:disabled) {
+      background: linear-gradient(135deg, #38bdf8 0%, #0ea5e9 100%);
+      box-shadow: 0 6px 18px rgba(14, 165, 233, 0.42);
+    }
+    button.success {
+      background: linear-gradient(135deg, #10b981 0%, #059669 100%);
+      border-color: rgba(110, 231, 183, 0.4);
+      color: #fff;
+      box-shadow: 0 4px 14px rgba(5, 150, 105, 0.28);
     }
     button.warn {
       background: rgba(245, 158, 11, 0.14);
-      border-color: rgba(245, 158, 11, 0.5);
+      border-color: rgba(245, 158, 11, 0.45);
       color: #fcd34d;
     }
-    button.sm { padding: 3px 7px; font-size: 11px; }
+    button.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--muted);
+    }
+    button.ghost:hover:not(:disabled) {
+      color: var(--text);
+      background: rgba(148, 163, 184, 0.1);
+      border-color: var(--border);
+    }
+    button.sm { padding: 3px 8px; font-size: 11px; border-radius: 5px; }
+
     .demo-bar {
       display: flex;
       flex-wrap: wrap;
-      gap: 6px;
+      gap: 5px;
       align-items: center;
-      margin-top: 6px;
+      justify-content: space-between;
+      margin-top: 7px;
       font-size: 11px;
       color: var(--muted);
     }
+    .demo-left {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
     .status-bar {
-      padding: 5px 12px;
-      background: #0f172a;
+      padding: 5px 14px;
+      background: rgba(8, 13, 25, 0.86);
       border-bottom: 1px solid var(--border);
       font-size: 11.5px;
       color: var(--muted);
@@ -155,76 +263,287 @@
       align-items: center;
       justify-content: space-between;
       gap: 8px;
+      transition: color 0.2s, background 0.2s;
     }
-    .status-bar.ok { color: #6ee7b7; }
-    .status-bar.err { color: #fda4af; }
+    .status-bar.ok { color: #6ee7b7; background: rgba(16, 185, 129, 0.06); }
+    .status-bar.err { color: #fda4af; background: rgba(244, 63, 94, 0.08); }
+    .status-bar.scanning {
+      background: linear-gradient(90deg, rgba(14,165,233,0.05) 0%, rgba(56,189,248,0.18) 50%, rgba(14,165,233,0.05) 100%);
+      background-size: 200% 100%;
+      animation: shimmerSweep 1.2s linear infinite;
+      color: #7dd3fc;
+    }
+
+    /* Dashboard Hero: Animated Score Ring + KPI Grid */
+    .hero-strip {
+      display: grid;
+      grid-template-columns: auto 1fr;
+      gap: 10px;
+      padding: 9px 14px;
+      background: rgba(11, 17, 32, 0.65);
+      border-bottom: 1px solid var(--border);
+      align-items: center;
+    }
+    .score-ring-card {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      padding: 5px 11px 5px 7px;
+      border-radius: var(--radius);
+      background: var(--surface);
+      border: 1px solid var(--border);
+      transition: border-color 0.35s var(--ease-out), box-shadow 0.35s var(--ease-out);
+    }
+    .score-ring-card.grade-a { border-color: rgba(16, 185, 129, 0.5); box-shadow: 0 0 18px rgba(16, 185, 129, 0.12); }
+    .score-ring-card.grade-b { border-color: rgba(56, 189, 248, 0.5); box-shadow: 0 0 18px rgba(56, 189, 248, 0.12); }
+    .score-ring-card.grade-c { border-color: rgba(245, 158, 11, 0.5); box-shadow: 0 0 18px rgba(245, 158, 11, 0.12); }
+    .score-ring-card.grade-d { border-color: rgba(244, 63, 94, 0.5); box-shadow: 0 0 18px rgba(244, 63, 94, 0.14); }
+
+    .ring-wrap {
+      position: relative;
+      width: 44px;
+      height: 44px;
+      flex-shrink: 0;
+    }
+    .ring-svg {
+      width: 44px;
+      height: 44px;
+      transform: rotate(-90deg);
+    }
+    .ring-track {
+      fill: none;
+      stroke: rgba(148, 163, 184, 0.15);
+      stroke-width: 4.2;
+    }
+    .ring-bar {
+      fill: none;
+      stroke: var(--accent);
+      stroke-width: 4.2;
+      stroke-linecap: round;
+      stroke-dasharray: 113.1;
+      stroke-dashoffset: 113.1;
+      transition: stroke-dashoffset 0.72s var(--ease-out), stroke 0.35s var(--ease-out);
+    }
+    .ring-num {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-family: var(--mono);
+      font-size: 13px;
+      font-weight: 800;
+      color: var(--text);
+    }
+    .score-meta {
+      display: flex;
+      flex-direction: column;
+      gap: 1px;
+    }
+    .score-grade {
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-2);
+    }
+    .score-sub {
+      font-size: 10px;
+      color: var(--muted);
+    }
+
     .kpis {
       display: grid;
-      grid-template-columns: repeat(6, 1fr);
+      grid-template-columns: repeat(5, 1fr);
       gap: 6px;
-      padding: 8px 12px;
-      background: var(--bg);
-      border-bottom: 1px solid var(--border);
     }
     .kpi {
       background: var(--surface);
       border: 1px solid var(--border);
-      border-radius: 6px;
-      padding: 6px 8px;
+      border-radius: 8px;
+      padding: 6px 6px;
       text-align: center;
+      transition: transform 0.2s var(--ease-out), border-color 0.2s var(--ease-out);
     }
+    .kpi:hover { border-color: rgba(148, 163, 184, 0.32); transform: translateY(-1px); }
     .kpi-val {
       font-family: var(--mono);
-      font-size: 16px;
+      font-size: 15.5px;
       font-weight: 700;
       line-height: 1.2;
+      transition: transform 0.22s var(--ease-out), color 0.22s;
     }
-    .kpi-label { font-size: 10.5px; color: var(--muted); }
-    .kpi.err .kpi-val { color: var(--red); }
-    .kpi.warn .kpi-val { color: var(--amber); }
-    .kpi.safe .kpi-val { color: var(--green); }
-    .kpi.block .kpi-val { color: var(--accent); }
-    .kpi.score .kpi-val { color: var(--text); }
-    .kpi.grade-a { border-color: rgba(16, 185, 129, 0.55); }
-    .kpi.grade-a .kpi-val { color: #34d399; }
-    .kpi.grade-b { border-color: rgba(56, 189, 248, 0.55); }
-    .kpi.grade-b .kpi-val { color: #38bdf8; }
-    .kpi.grade-c { border-color: rgba(245, 158, 11, 0.55); }
-    .kpi.grade-c .kpi-val { color: #fbbf24; }
-    .kpi.grade-d { border-color: rgba(244, 63, 94, 0.55); }
-    .kpi.grade-d .kpi-val { color: #fb7185; }
-    .tabs {
-      display: flex;
-      background: var(--surface);
+    .kpi-label { font-size: 10px; color: var(--muted); margin-top: 1px; }
+    .kpi.err .kpi-val { color: #fb7185; }
+    .kpi.warn .kpi-val { color: #fbbf24; }
+    .kpi.safe .kpi-val { color: #34d399; }
+    .kpi.block .kpi-val { color: #38bdf8; }
+
+    /* Interactive 2D PCB Vector Radar Minimap */
+    .radar-drawer {
+      background: rgba(8, 13, 24, 0.9);
       border-bottom: 1px solid var(--border);
-      padding: 0 8px;
-      gap: 2px;
+      overflow: hidden;
+      max-height: 185px;
+      transition: max-height 0.34s var(--ease-out), opacity 0.25s var(--ease-out);
+    }
+    .radar-drawer.collapsed {
+      max-height: 0;
+      opacity: 0;
+      border-bottom-color: transparent;
+    }
+    .radar-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 12px;
+      font-size: 10.5px;
+      color: var(--muted);
+      border-bottom: 1px solid rgba(148, 163, 184, 0.08);
+    }
+    .radar-legend {
+      display: flex;
+      gap: 9px;
+      align-items: center;
+    }
+    .leg-dot {
+      display: inline-block;
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      margin-right: 3px;
+    }
+    .radar-stage {
+      height: 148px;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 10px;
+    }
+    .pcb-svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+      user-select: none;
+    }
+    .pcb-prim {
+      cursor: pointer;
+      transition: stroke-width 0.35s var(--ease-out), stroke 0.3s, opacity 0.25s;
+    }
+    .pcb-prim:hover { filter: brightness(1.3); }
+    .radar-ring {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: radarPing 2.2s ease-in-out infinite;
+    }
+    .radar-focus {
+      transform-box: fill-box;
+      transform-origin: center;
+      animation: radarPing 1.3s ease-in-out infinite;
+    }
+
+    /* Animated Segmented Tab Bar */
+    .tabs {
+      position: relative;
+      display: flex;
+      background: rgba(15, 23, 42, 0.82);
+      border-bottom: 1px solid var(--border);
+      padding: 4px 10px;
+      gap: 4px;
+    }
+    .tab-indicator {
+      position: absolute;
+      top: 4px;
+      bottom: 4px;
+      left: 0;
+      width: 0;
+      background: rgba(56, 189, 248, 0.14);
+      border: 1px solid rgba(56, 189, 248, 0.34);
+      border-radius: 7px;
+      transition: transform 0.26s var(--ease-out), width 0.26s var(--ease-out);
+      pointer-events: none;
+      z-index: 0;
     }
     .tab-btn {
+      position: relative;
+      z-index: 1;
+      flex: 1;
       background: transparent;
-      border: none;
-      border-bottom: 2px solid transparent;
-      border-radius: 0;
+      border: 1px solid transparent;
+      border-radius: 7px;
       color: var(--muted);
-      padding: 8px 10px;
+      padding: 6px 8px;
       font-weight: 600;
-      font-size: 12px;
+      font-size: 11.8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: color 0.2s var(--ease-out);
     }
-    .tab-btn:hover { color: var(--text); background: transparent; border-color: transparent; }
-    .tab-btn.active { color: var(--accent); border-bottom-color: var(--accent); }
+    .tab-btn:hover:not(:disabled) {
+      color: var(--text);
+      background: transparent;
+      border-color: transparent;
+      transform: none;
+    }
+    .tab-btn.active { color: #7dd3fc; }
+    .tab-count {
+      font-family: var(--mono);
+      font-size: 10px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(148, 163, 184, 0.16);
+      color: var(--text-2);
+    }
+    .tab-btn.active .tab-count {
+      background: rgba(56, 189, 248, 0.25);
+      color: #bae6fd;
+    }
+
     .content {
       flex: 1;
       overflow-y: auto;
-      padding: 10px 12px;
+      padding: 10px 14px 18px;
     }
+    .tab-pane {
+      animation: cardRise 0.22s var(--ease-out);
+    }
+
+    .toolbar-row {
+      display: flex;
+      gap: 6px;
+      align-items: center;
+      margin-bottom: 7px;
+    }
+    .search-box {
+      flex: 1;
+      position: relative;
+    }
+    .search-box input {
+      padding-left: 26px;
+      padding-top: 5px;
+      padding-bottom: 5px;
+      font-size: 11.5px;
+    }
+    .search-icon {
+      position: absolute;
+      left: 9px;
+      top: 50%;
+      transform: translateY(-50%);
+      color: var(--muted);
+      font-size: 11px;
+      pointer-events: none;
+    }
+
     .filter-row {
       display: flex;
       flex-wrap: wrap;
       gap: 5px;
-      margin-bottom: 8px;
+      margin-bottom: 9px;
     }
     .chip {
-      padding: 3px 8px;
+      padding: 3px 9px;
       border-radius: 999px;
       font-size: 11px;
       background: var(--surface);
@@ -234,14 +553,34 @@
     .chip.active {
       background: rgba(56, 189, 248, 0.16);
       border-color: var(--accent);
-      color: var(--accent);
+      color: #7dd3fc;
+      box-shadow: 0 0 10px rgba(56, 189, 248, 0.14);
     }
+
     .card {
       background: var(--surface);
+      backdrop-filter: blur(8px);
       border: 1px solid var(--border);
+      border-left: 3px solid rgba(148, 163, 184, 0.35);
       border-radius: var(--radius);
-      padding: 9px 10px;
+      padding: 9px 11px;
       margin-bottom: 7px;
+      animation: cardRise 0.28s var(--ease-out) both;
+      animation-delay: calc(var(--idx, 0) * 24ms);
+      transition: transform 0.18s var(--ease-out), border-color 0.18s var(--ease-out), background 0.18s var(--ease-out), box-shadow 0.18s var(--ease-out);
+    }
+    .card.sev-error { border-left-color: var(--red); }
+    .card.sev-warning { border-left-color: var(--amber); }
+    .card.sev-info { border-left-color: var(--accent); }
+    .card:hover {
+      border-color: rgba(56, 189, 248, 0.36);
+      background: rgba(24, 35, 60, 0.88);
+      transform: translateY(-1px);
+      box-shadow: 0 6px 16px rgba(2, 6, 23, 0.34);
+    }
+    .card.is-selected {
+      border-color: rgba(56, 189, 248, 0.65);
+      box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.25), 0 6px 18px rgba(2, 132, 199, 0.18);
     }
     .card-head {
       display: flex;
@@ -266,22 +605,25 @@
       font-weight: 700;
       font-family: var(--font);
     }
-    .badge.error { background: rgba(244, 63, 94, 0.18); color: #fda4af; }
-    .badge.warning { background: rgba(245, 158, 11, 0.18); color: #fcd34d; }
-    .badge.info { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
-    .badge.tier { background: var(--surface-2); color: var(--muted); border: 1px solid var(--border); }
+    .badge.error { background: rgba(244, 63, 94, 0.18); color: #fda4af; border: 1px solid rgba(244, 63, 94, 0.3); }
+    .badge.warning { background: rgba(245, 158, 11, 0.16); color: #fcd34d; border: 1px solid rgba(245, 158, 11, 0.28); }
+    .badge.info { background: rgba(56, 189, 248, 0.16); color: #7dd3fc; border: 1px solid rgba(56, 189, 248, 0.28); }
+    .badge.tier { background: rgba(30, 41, 59, 0.75); color: var(--text-2); border: 1px solid var(--border); }
     .card-msg { font-size: 12px; color: var(--text); margin-bottom: 3px; }
-    .card-rec { font-size: 11.5px; color: var(--muted); }
+    .card-rec { font-size: 11.4px; color: var(--muted); }
+
     .action-bar {
       display: flex;
       gap: 6px;
       flex-wrap: wrap;
+      align-items: center;
       margin-bottom: 10px;
     }
     .action-item {
       display: flex;
       align-items: flex-start;
       gap: 8px;
+      cursor: pointer;
     }
     .action-item input[type="checkbox"] {
       margin-top: 3px;
@@ -294,15 +636,16 @@
       font-size: 12px;
       font-weight: 700;
       color: var(--text);
-      margin: 10px 0 6px;
+      margin: 11px 0 6px;
       display: flex;
       align-items: center;
       gap: 6px;
     }
+
     table {
       width: 100%;
       border-collapse: collapse;
-      font-size: 11.5px;
+      font-size: 11.4px;
       background: var(--surface);
       border: 1px solid var(--border);
       border-radius: var(--radius);
@@ -310,19 +653,22 @@
       margin-bottom: 10px;
     }
     th, td {
-      padding: 6px 7px;
+      padding: 6px 8px;
       border-bottom: 1px solid var(--border);
       text-align: left;
       font-family: var(--mono);
     }
     th {
-      background: var(--surface-2);
+      background: rgba(30, 41, 59, 0.75);
       color: var(--muted);
       font-family: var(--font);
       font-weight: 600;
       font-size: 11px;
     }
+    tbody tr { transition: background 0.15s; }
+    tbody tr:hover { background: rgba(56, 189, 248, 0.06); }
     tr:last-child td { border-bottom: none; }
+
     .calc-grid {
       display: grid;
       grid-template-columns: repeat(4, 1fr);
@@ -347,44 +693,82 @@
       margin-bottom: 3px;
     }
     .calc-out {
-      background: var(--surface-2);
+      background: rgba(15, 23, 42, 0.8);
       border: 1px solid var(--border);
-      border-radius: 6px;
+      border-radius: var(--radius-sm);
       padding: 8px 10px;
       font-family: var(--mono);
-      font-size: 12px;
+      font-size: 11.8px;
       margin-bottom: 10px;
+      color: #bae6fd;
     }
     pre.md-preview {
       margin: 0;
       padding: 10px;
-      background: var(--surface);
+      background: rgba(11, 17, 32, 0.88);
       border: 1px solid var(--border);
       border-radius: var(--radius);
       font-family: var(--mono);
       font-size: 11px;
       white-space: pre-wrap;
       word-break: break-word;
-      max-height: 300px;
+      max-height: 290px;
       overflow-y: auto;
       color: #cbd5e1;
     }
     .empty {
       text-align: center;
       color: var(--muted);
-      padding: 26px 12px;
-      background: var(--surface);
-      border: 1px dashed var(--border);
+      padding: 26px 14px;
+      background: rgba(19, 28, 49, 0.45);
+      border: 1px dashed rgba(148, 163, 184, 0.24);
       border-radius: var(--radius);
     }
     .hidden { display: none !important; }
     .exec-log {
-      background: var(--surface);
-      border: 1px solid var(--border);
+      background: rgba(16, 185, 129, 0.08);
+      border: 1px solid rgba(16, 185, 129, 0.32);
       border-radius: var(--radius);
-      padding: 8px;
+      padding: 8px 10px;
       font-size: 11.5px;
-      margin-bottom: 8px;
+      color: #a7f3d0;
+      margin-bottom: 9px;
+      white-space: pre-line;
+      animation: cardRise 0.22s var(--ease-out);
+    }
+
+    /* Toast Notification Stack */
+    .toast-stack {
+      position: fixed;
+      right: 14px;
+      bottom: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      z-index: 100;
+      pointer-events: none;
+    }
+    .toast {
+      background: rgba(15, 23, 42, 0.94);
+      backdrop-filter: blur(10px);
+      border: 1px solid var(--border-strong);
+      color: var(--text);
+      padding: 7px 12px;
+      border-radius: 8px;
+      font-size: 11.5px;
+      box-shadow: 0 10px 24px rgba(0, 0, 0, 0.45);
+      animation: toastIn 0.22s var(--ease-out);
+      max-width: 320px;
+    }
+    .toast.ok { border-color: rgba(16, 185, 129, 0.55); color: #a7f3d0; }
+    .toast.err { border-color: rgba(244, 63, 94, 0.55); color: #fecdd3; }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
     }
   </style>
 </head>
@@ -393,50 +777,91 @@
     <div class="topbar">
       <div class="brand-row">
         <div class="brand">
-          <span class="brand-dot"></span>
+          <span class="brand-logo"><span class="brand-dot"></span></span>
           <span>LC-Brain 智能体检与修板</span>
-          <span class="version-tag">v0.4.2</span>
+          <span class="version-tag">v0.5.0</span>
         </div>
-        <span id="connPill" class="conn-pill offline">检测宿主中...</span>
+        <div class="top-actions">
+          <button id="btnToggleRadar" class="sm ghost" type="button" title="展开/收起 2D PCB 拓扑雷达视图">🗺️ 2D 视图</button>
+          <span id="connPill" class="conn-pill offline">检测宿主中...</span>
+        </div>
       </div>
       <div class="controls">
         <select id="profileSelect" title="选择嘉立创工艺档位"></select>
         <input id="powerInput" type="text" placeholder="可选：自定义电流覆盖（留空用常规默认，如 +5V=2.0）" title="留空即可直接体检！工艺极限、拓扑、差分与丝印均零配置自动检测；电源载流默认按常规基线(+5V=1.5A/+3V3=1A/VBAT=2A)核算，特殊大电流场景可按需覆盖" />
-        <button id="btnAudit" class="primary">开始体检</button>
+        <button id="btnAudit" class="primary">⚡ 开始体检</button>
       </div>
       <div class="demo-bar">
-        <span>演示快照：</span>
-        <button id="btnDemo1" class="sm">样例 1：电源+丝印</button>
-        <button id="btnDemo2" class="sm">样例 2：USB 多差分</button>
-        <button id="btnDemo3" class="sm">样例 3：密集避障拦截</button>
-        <button id="btnImportSnapshot" class="sm">📂 导入快照 JSON</button>
-        <input id="fileSnapshotInput" type="file" accept=".json,application/json" class="hidden" />
+        <div class="demo-left">
+          <span>示例沙盒：</span>
+          <button id="btnDemo1" class="sm">样例 1：电源+丝印</button>
+          <button id="btnDemo2" class="sm">样例 2：USB 多差分</button>
+          <button id="btnDemo3" class="sm">样例 3：密集避障拦截</button>
+          <button id="btnImportSnapshot" class="sm">📂 导入快照 JSON</button>
+          <input id="fileSnapshotInput" type="file" accept=".json,application/json" class="hidden" />
+        </div>
+        <span style="font-family:var(--mono);font-size:10px;opacity:0.75;" title="快捷键：1-4 切页签 · / 搜索隐患">1-4 切页 · / 搜索</span>
       </div>
     </div>
 
     <div id="statusBar" class="status-bar">
-      <span id="statusText">点击“开始体检”读取当前打开的 PCB，或载入演示快照体验完整流程。</span>
-      <span id="boardMeta"></span>
+      <span id="statusText">点击“开始体检”读取当前打开的 PCB，或载入示例沙盒体验实时自动修板与 2D 拓扑雷达。</span>
+      <span id="boardMeta" style="font-family:var(--mono);font-size:11px;"></span>
     </div>
 
-    <div class="kpis">
-      <div id="kpiScoreCard" class="kpi score"><div id="kpiScore" class="kpi-val">-</div><div class="kpi-label">健康评分</div></div>
-      <div class="kpi"><div id="kpiTotal" class="kpi-val">-</div><div class="kpi-label">总隐患</div></div>
-      <div class="kpi err"><div id="kpiErr" class="kpi-val">-</div><div class="kpi-label">严重</div></div>
-      <div class="kpi warn"><div id="kpiWarn" class="kpi-val">-</div><div class="kpi-label">警告</div></div>
-      <div class="kpi safe"><div id="kpiFix" class="kpi-val">-</div><div class="kpi-label">可安全修复</div></div>
-      <div class="kpi block"><div id="kpiSkip" class="kpi-val">-</div><div class="kpi-label">几何拦截</div></div>
+    <div class="hero-strip">
+      <div id="kpiScoreCard" class="score-ring-card">
+        <div class="ring-wrap">
+          <svg class="ring-svg" viewBox="0 0 44 44">
+            <circle class="ring-track" cx="22" cy="22" r="18"></circle>
+            <circle id="scoreRingBar" class="ring-bar" cx="22" cy="22" r="18"></circle>
+          </svg>
+          <div id="kpiScoreNum" class="ring-num">-</div>
+        </div>
+        <div class="score-meta">
+          <div id="kpiScore" class="score-grade">待体检</div>
+          <div class="score-sub">健康评分</div>
+        </div>
+      </div>
+
+      <div class="kpis">
+        <div class="kpi"><div id="kpiTotal" class="kpi-val">-</div><div class="kpi-label">总隐患</div></div>
+        <div class="kpi err"><div id="kpiErr" class="kpi-val">-</div><div class="kpi-label">严重</div></div>
+        <div class="kpi warn"><div id="kpiWarn" class="kpi-val">-</div><div class="kpi-label">警告</div></div>
+        <div class="kpi safe"><div id="kpiFix" class="kpi-val">-</div><div class="kpi-label">可安全修复</div></div>
+        <div class="kpi block"><div id="kpiSkip" class="kpi-val">-</div><div class="kpi-label">几何拦截</div></div>
+      </div>
     </div>
 
-    <div class="tabs">
-      <button class="tab-btn active" data-tab="findings">隐患清单</button>
-      <button class="tab-btn" data-tab="fix">安全修板</button>
+    <div id="radarDrawer" class="radar-drawer">
+      <div class="radar-bar">
+        <div class="radar-legend">
+          <span><i class="leg-dot" style="background:#fb7185"></i>严重瓶颈</span>
+          <span><i class="leg-dot" style="background:#fbbf24"></i>警告/焊盘</span>
+          <span><i class="leg-dot" style="background:#0ea5e9"></i>顶层铜线</span>
+          <span><i class="leg-dot" style="background:#10b981"></i>已自动修复</span>
+        </div>
+        <span id="minimapHud" style="font-family:var(--mono);color:#94a3b8;">悬浮或点击图元查看参数</span>
+      </div>
+      <div id="minimapStage" class="radar-stage"></div>
+    </div>
+
+    <div class="tabs" id="tabsBar">
+      <div id="tabIndicator" class="tab-indicator"></div>
+      <button class="tab-btn active" data-tab="findings">隐患清单 <span id="badgeFindings" class="tab-count">0</span></button>
+      <button class="tab-btn" data-tab="fix">安全修板 <span id="badgeFixes" class="tab-count">0</span></button>
       <button class="tab-btn" data-tab="metrics">电源与差分</button>
-      <button class="tab-btn" data-tab="tools">载流计算 &amp; 报告</button>
+      <button class="tab-btn" data-tab="tools">计算器 &amp; 报告</button>
     </div>
 
     <div class="content">
-      <div id="tab-findings">
+      <div id="tab-findings" class="tab-pane">
+        <div class="toolbar-row">
+          <div class="search-box">
+            <span class="search-icon">🔍</span>
+            <input id="findingSearchInput" type="text" placeholder="搜索网络、图元 ID、关键词（按 / 聚焦）..." />
+          </div>
+        </div>
         <div class="filter-row" id="filterRow">
           <button class="chip active" data-filter="all">全部</button>
           <button class="chip" data-filter="error">严重</button>
@@ -446,18 +871,18 @@
           <button class="chip" data-filter="manual_review">人工复核</button>
           <button id="btnClearWaivers" class="chip hidden" type="button">恢复已忽略 (0)</button>
         </div>
-        <div id="findingsList"><div class="empty">尚未运行体检。</div></div>
+        <div id="findingsList"><div class="empty">尚未运行体检。点击上方「⚡ 开始体检」或选择一个示例沙盒。</div></div>
       </div>
 
-      <div id="tab-fix" class="hidden">
+      <div id="tab-fix" class="tab-pane hidden">
         <div class="action-bar">
-          <select id="fixLevelSelect" title="修复级别" style="width:auto;min-width:160px;">
+          <select id="fixLevelSelect" title="修复级别" style="width:auto;min-width:165px;">
             <option value="safe">一档写规则 + 二档安全修复</option>
             <option value="rules">仅一档写规则（零图形改动）</option>
           </select>
           <button id="btnSelectAllFixes" class="sm" type="button">全选</button>
           <button id="btnSelectNoneFixes" class="sm" type="button">全不选</button>
-          <button id="btnApplyFix" class="success" disabled>应用已选修复（DRC 自动回滚）</button>
+          <button id="btnApplyFix" class="success" disabled>✨ 应用已选修复</button>
           <button id="btnUndoFix" class="warn" disabled>↩️ 一键撤销上次修复</button>
         </div>
         <div id="execLog" class="exec-log hidden"></div>
@@ -467,14 +892,14 @@
         <div id="skippedList"><div class="empty">暂无被拦截跳过的图元。</div></div>
       </div>
 
-      <div id="tab-metrics" class="hidden">
+      <div id="tab-metrics" class="tab-pane hidden">
         <div class="section-title">电源与地网络载流瓶颈核查</div>
         <div id="powerTableWrap"><div class="empty">暂无电源网络分析数据。</div></div>
         <div class="section-title">高速差分对长度、Skew 与规则状态</div>
         <div id="diffTableWrap"><div class="empty">暂无差分网络分析数据。</div></div>
       </div>
 
-      <div id="tab-tools" class="hidden">
+      <div id="tab-tools" class="tab-pane hidden">
         <div class="section-title">IPC-2221 实时线宽计算器（零幻觉确定性公式）</div>
         <div class="calc-grid">
           <div class="calc-field">
@@ -537,6 +962,8 @@
       </div>
     </div>
   </div>
+
+  <div id="toastStack" class="toast-stack"></div>
 
   <!--__LC_BRAIN_PANEL_JS__-->
 </body>

@@ -4,7 +4,7 @@ import {
   resolveEdaGlobal,
 } from "./eda-runtime.js";
 
-const EXTENSION_VERSION = "0.4.2";
+const EXTENSION_VERSION = "0.5.0";
 const WORKBENCH_IFRAME_ID = "lc-brain-workbench";
 
 export function activate(): void {
@@ -33,8 +33,8 @@ export async function openWorkbench(): Promise<void> {
   try {
     let opened = await host.sys_IFrame.openIFrame(
       "/iframe/index.html",
-      620,
-      760,
+      660,
+      820,
       WORKBENCH_IFRAME_ID,
       options,
     );
@@ -42,8 +42,8 @@ export async function openWorkbench(): Promise<void> {
       await host.sys_IFrame.closeIFrame?.(WORKBENCH_IFRAME_ID);
       opened = await host.sys_IFrame.openIFrame(
         "/iframe/index.html",
-        620,
-        760,
+        660,
+        820,
         WORKBENCH_IFRAME_ID,
         options,
       );

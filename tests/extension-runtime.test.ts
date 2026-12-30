@@ -9,6 +9,10 @@ import {
   focusPrimitivesInEda,
   undoAppliedBatchInEda,
 } from "../extension/src/eda-runtime.ts";
+import {
+  applyFixActionsToSnapshot,
+  renderPcbMinimapSvg,
+} from "../extension/src/pcb-minimap.ts";
 import { runBoardAudit } from "../dist/core/audit-engine.js";
 import { buildFixPlan } from "../dist/core/fixers/fix-planner.js";
 import { executeFixPlanTransactional } from "../dist/core/fixers/transaction-executor.js";
@@ -292,7 +296,7 @@ test("packaged dist/index.js resolves lexical eda binding when globalThis.eda is
 
   exportsObj.about();
   assert.equal(dialogCalls.length, 1);
-  assert.match(dialogCalls[0].content, /LC-Brain v0\.4\.2/);
+  assert.match(dialogCalls[0].content, /LC-Brain v0\.5\.0/);
   assert.equal(dialogCalls[0].buttonTitle, "确定");
 
   await exportsObj.openWorkbench();
@@ -303,4 +307,29 @@ test("packaged dist/index.js resolves lexical eda binding when globalThis.eda is
   assert.equal(toastCalls.length, 1);
   assert.match(toastCalls[0].message, /快速体检完成/);
   assert.equal(iframeCalls.length, 2);
+});
+
+test("pcb-minimap renders interactive 2D SVG radar and applies visual sandbox fixes cleanly", () => {
+  const case1 = JSON.parse(
+    readFileSync(
+      new URL("../examples/case1-power-silkscreen/board.snapshot.json", import.meta.url),
+      "utf-8",
+    ),
+  );
+  const auditBefore = runBoardAudit(case1, { powerOverrides: { "+5V": 2.0 } });
+  const plan = buildFixPlan(case1, auditBefore, { level: "safe" });
+  const svgBefore = renderPcbMinimapSvg({
+    snapshot: case1,
+    audit: auditBefore,
+    highlightedIds: new Set(["c1_pwr_neck"]),
+  });
+  assert.match(svgBefore, /<svg class="pcb-svg"/);
+  assert.match(svgBefore, /c1_pwr_neck/);
+  assert.match(svgBefore, /radar-ring/);
+
+  const { nextSnapshot, touchedIds } = applyFixActionsToSnapshot(case1, plan.actions);
+  assert.ok(touchedIds.includes("c1_pwr_neck"));
+  assert.ok(touchedIds.includes("c1_silk_u1"));
+  const auditAfter = runBoardAudit(nextSnapshot, { powerOverrides: { "+5V": 2.0 } });
+  assert.ok(auditAfter.summary.healthScore > auditBefore.summary.healthScore);
 });
