@@ -296,7 +296,7 @@ test("packaged dist/index.js resolves lexical eda binding when globalThis.eda is
 
   exportsObj.about();
   assert.equal(dialogCalls.length, 1);
-  assert.match(dialogCalls[0].content, /LC-Brain v0\.5\.0/);
+  assert.match(dialogCalls[0].content, /LC-Brain v0\.6\.0/);
   assert.equal(dialogCalls[0].buttonTitle, "确定");
 
   await exportsObj.openWorkbench();

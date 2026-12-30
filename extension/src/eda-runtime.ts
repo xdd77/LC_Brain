@@ -12,6 +12,7 @@ import type {
   NetRuleEntry,
   PcbArc,
   PcbBoardOutline,
+  PcbComponent,
   PcbLine,
   PcbPad,
   PcbPoint2D,
@@ -108,6 +109,24 @@ export interface EdaPolylineObject {
  */
 declare const eda: EdaHostApi | undefined;
 
+export interface EdaComponentPinObject {
+  getState_PrimitiveId(): string;
+}
+
+export interface EdaComponentObject {
+  getState_PrimitiveId(): string;
+  getState_Designator?(): string;
+  getState_Name?(): string;
+  getState_SupplierId?(): string;
+  getState_OtherProperty?(): Record<string, unknown> | undefined;
+  getState_Layer(): number;
+  getState_X(): number;
+  getState_Y(): number;
+  getState_Rotation?(): number;
+  getState_PrimitiveLock?(): boolean;
+  getAllPins?(): Promise<EdaComponentPinObject[]>;
+}
+
 export interface EdaHostApi {
   sys_Environment?: {
     getEditorCurrentVersion(): string;
@@ -155,6 +174,15 @@ export interface EdaHostApi {
   };
   pcb_PrimitivePolyline?: {
     getAll(net?: string, layer?: number, primitiveLock?: boolean): Promise<EdaPolylineObject[]>;
+  };
+  pcb_PrimitiveComponent?: {
+    getAll(): Promise<EdaComponentObject[]>;
+    get?(id: string): Promise<EdaComponentObject | undefined>;
+    getAllPinsByPrimitiveId?(id: string): Promise<EdaComponentPinObject[]>;
+    modify?(
+      id: string,
+      property: { x?: number; y?: number; rotation?: number },
+    ): Promise<EdaComponentObject | undefined>;
   };
   pcb_Layer?: {
     getStackup(): Promise<BoardStackup | undefined>;
@@ -401,6 +429,43 @@ export async function extractLiveBoardSnapshotInEda(
     primitiveLock: Boolean(s.getState_PrimitiveLock()),
   }));
 
+  let components: PcbComponent[] = [];
+  if (eda.pcb_PrimitiveComponent?.getAll) {
+    try {
+      const rawComps = (await eda.pcb_PrimitiveComponent.getAll()) ?? [];
+      for (const c of rawComps) {
+        let padIds: string[] = [];
+        try {
+          const pins = c.getAllPins
+            ? await c.getAllPins()
+            : eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId
+              ? await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId())
+              : [];
+          padIds = (pins ?? []).map((pin) => pin.getState_PrimitiveId()).filter(Boolean);
+        } catch {
+          padIds = [];
+        }
+        const other = c.getState_OtherProperty?.() ?? {};
+        const rawVal = other.Value ?? other.value;
+        components.push({
+          primitiveId: c.getState_PrimitiveId(),
+          designator: c.getState_Designator?.() ?? "",
+          name: c.getState_Name?.() || undefined,
+          value: rawVal !== undefined ? String(rawVal) : undefined,
+          supplierId: c.getState_SupplierId?.() || undefined,
+          layer: c.getState_Layer(),
+          x: c.getState_X(),
+          y: c.getState_Y(),
+          rotation: c.getState_Rotation?.() ?? 0,
+          primitiveLock: Boolean(c.getState_PrimitiveLock?.()),
+          padIds,
+        });
+      }
+    } catch {
+      components = [];
+    }
+  }
+
   let boardOutline: PcbBoardOutline[] = [];
   if (eda.pcb_PrimitivePolyline?.getAll) {
     try {
@@ -493,6 +558,7 @@ export async function extractLiveBoardSnapshotInEda(
     vias,
     pads,
     strings,
+    components,
     boardOutline,
     stackup,
     netRules,

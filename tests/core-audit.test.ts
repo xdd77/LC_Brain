@@ -655,3 +655,32 @@ test("power analyzer keeps universal default 1.5A on Type-C MCU boards and honor
   assert.equal(p5vOverride.currentSource, "override");
   assert.equal(overrideRes.findings.filter((f) => f.id.startsWith("PWR-")).length, 1);
 });
+
+test("component-layout brain detects distant decoupling cap, under-crystal trace, reversed ESD order, I2C pull-up, LED resistor, and Type-C CC floating on Case 4", () => {
+  const case4 = JSON.parse(
+    readFileSync(
+      new URL("../examples/case4-mcu-layout-brain/board.snapshot.json", import.meta.url),
+      "utf-8",
+    ),
+  ) as BoardSnapshot;
+  const report = runBoardAudit(case4, { profileId: "jlc-2layer-free-1oz" });
+  const ids = report.findings.map((f) => f.id);
+
+  assert.ok(ids.some((id) => id.startsWith("LAYOUT-DECAP-")), `missing LAYOUT-DECAP in ${ids}`);
+  assert.ok(ids.some((id) => id.startsWith("LAYOUT-XTAL-CROSS-")), `missing LAYOUT-XTAL-CROSS in ${ids}`);
+  assert.ok(ids.some((id) => id.startsWith("LAYOUT-ESD-")), `missing LAYOUT-ESD in ${ids}`);
+  assert.ok(ids.some((id) => id.startsWith("CKT-I2C-PULLUP-")), `missing CKT-I2C-PULLUP in ${ids}`);
+  assert.ok(ids.some((id) => id.startsWith("CKT-LED-RES-")), `missing CKT-LED-RES in ${ids}`);
+  assert.ok(ids.some((id) => id.startsWith("CKT-TYPEC-CC-")), `missing CKT-TYPEC-CC in ${ids}`);
+
+  // CC1 HAS a 5.1k pull-down R1, so ONLY CC2 should trigger CKT-TYPEC-CC!
+  const ccFindings = report.findings.filter((f) => f.id.startsWith("CKT-TYPEC-CC-"));
+  assert.equal(ccFindings.length, 1);
+  assert.equal(ccFindings[0].net, "CC2");
+
+  // Decoupling insight records exact U1 -> C1 relationship
+  assert.equal(report.decouplingInsights?.length, 1);
+  assert.equal(report.decouplingInsights?.[0].icDesignator, "U1");
+  assert.equal(report.decouplingInsights?.[0].capDesignator, "C1");
+  assert.equal(report.decouplingInsights?.[0].status, "far");
+});

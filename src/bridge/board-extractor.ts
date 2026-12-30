@@ -128,6 +128,43 @@ const strings = (rawStrings || []).map((s) => ({
   primitiveLock: Boolean(s.getState_PrimitiveLock()),
 }));
 
+let components = [];
+try {
+  if (eda.pcb_PrimitiveComponent && eda.pcb_PrimitiveComponent.getAll) {
+    const rawComps = (await eda.pcb_PrimitiveComponent.getAll()) || [];
+    for (const c of rawComps) {
+      let padIds = [];
+      try {
+        const pins = c.getAllPins
+          ? await c.getAllPins()
+          : eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId
+            ? await eda.pcb_PrimitiveComponent.getAllPinsByPrimitiveId(c.getState_PrimitiveId())
+            : [];
+        padIds = (pins || []).map((pin) => pin.getState_PrimitiveId()).filter(Boolean);
+      } catch {
+        padIds = [];
+      }
+      const other = (c.getState_OtherProperty && c.getState_OtherProperty()) || {};
+      const val = other.Value ?? other.value;
+      components.push({
+        primitiveId: c.getState_PrimitiveId(),
+        designator: (c.getState_Designator && c.getState_Designator()) || "",
+        name: (c.getState_Name && c.getState_Name()) || undefined,
+        value: val !== undefined ? String(val) : undefined,
+        supplierId: (c.getState_SupplierId && c.getState_SupplierId()) || undefined,
+        layer: c.getState_Layer(),
+        x: c.getState_X(),
+        y: c.getState_Y(),
+        rotation: (c.getState_Rotation && c.getState_Rotation()) || 0,
+        primitiveLock: Boolean(c.getState_PrimitiveLock && c.getState_PrimitiveLock()),
+        padIds,
+      });
+    }
+  }
+} catch {
+  components = [];
+}
+
 let boardOutline = [];
 try {
   let rawPolys = [];
@@ -260,6 +297,7 @@ return {
   vias,
   pads,
   strings,
+  components,
   boardOutline,
   stackup,
   netRules,

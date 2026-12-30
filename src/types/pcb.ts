@@ -198,6 +198,21 @@ export interface PcbBoardOutline {
   closed?: boolean;
 }
 
+export interface PcbComponent {
+  primitiveId: string;
+  designator: string;
+  name?: string;
+  value?: string;
+  footprint?: string;
+  supplierId?: string;
+  layer: LayerId;
+  x: number;
+  y: number;
+  rotation?: number;
+  primitiveLock?: boolean;
+  padIds: string[];
+}
+
 export interface BoardSnapshot {
   capturedAt: string;
   editorVersion: string;
@@ -209,6 +224,7 @@ export interface BoardSnapshot {
   vias?: PcbVia[];
   pads: PcbPad[];
   strings: PcbString[];
+  components?: PcbComponent[];
   boardOutline?: PcbBoardOutline[];
   stackup?: BoardStackup;
   netRules: NetRuleEntry[];
@@ -226,7 +242,9 @@ export type FindingCategory =
   | "topology"
   | "diff_pair"
   | "dfm"
-  | "drc";
+  | "drc"
+  | "layout_brain"
+  | "circuit_semantic";
 
 export interface Finding {
   id: string;
@@ -235,6 +253,7 @@ export interface Finding {
   tier: FixTier;
   net?: string;
   primitiveId?: string;
+  secondaryPrimitiveId?: string;
   position?: DrcPosition;
   message: string;
   recommendation: string;
@@ -310,10 +329,24 @@ export interface AuditSummary {
     vias: number;
     pads: number;
     strings: number;
+    components?: number;
     powerNets: number;
     diffPairs: number;
     drcViolations: number;
   };
+}
+
+export interface DecouplingInsight {
+  icPrimitiveId: string;
+  icDesignator: string;
+  icName?: string;
+  powerNet: string;
+  icPadId: string;
+  capPrimitiveId?: string;
+  capDesignator: string | null;
+  capPadId?: string;
+  distanceMil: number | null;
+  status: "optimal" | "far" | "missing";
 }
 
 export interface AuditReport {
@@ -325,6 +358,7 @@ export interface AuditReport {
   summary: AuditSummary;
   powerMetrics: PowerNetMetric[];
   diffPairMetrics: DiffPairMetric[];
+  decouplingInsights?: DecouplingInsight[];
   findings: Finding[];
 }
 

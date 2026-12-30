@@ -9,6 +9,7 @@ import type {
   HealthGrade,
   Severity,
 } from "../types/pcb.js";
+import { analyzeComponentLayoutAndCircuit } from "./analyzers/component-layout.js";
 import { analyzeDfmAndRules } from "./analyzers/dfm-audit.js";
 import { analyzeDifferentialPairs } from "./analyzers/diff-pair.js";
 import { analyzePowerAndProcess } from "./analyzers/power-width.js";
@@ -50,6 +51,7 @@ export function runBoardAudit(
   const topoFindings = analyzeTopology(snapshot);
   const diffRes = analyzeDifferentialPairs(snapshot, profile);
   const dfmFindings = analyzeDfmAndRules(snapshot, profile, options);
+  const layoutRes = analyzeComponentLayoutAndCircuit(snapshot, options);
 
   const ignoreNets = new Set(
     (options.ignoreNets ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean),
@@ -63,6 +65,7 @@ export function runBoardAudit(
     ...topoFindings,
     ...diffRes.findings,
     ...dfmFindings,
+    ...layoutRes.findings,
   ];
 
   let waivedCount = 0;
@@ -97,6 +100,8 @@ export function runBoardAudit(
     diff_pair: 0,
     dfm: 0,
     drc: 0,
+    layout_brain: 0,
+    circuit_semantic: 0,
   };
 
   for (const f of findings) {
@@ -126,6 +131,7 @@ export function runBoardAudit(
       vias: snapshot.vias?.length ?? 0,
       pads: snapshot.pads.length,
       strings: snapshot.strings.length,
+      components: snapshot.components?.length ?? 0,
       powerNets: powerRes.powerMetrics.length,
       diffPairs: diffRes.diffPairMetrics.length,
       drcViolations: snapshot.drc?.violations?.length ?? 0,
@@ -141,6 +147,7 @@ export function runBoardAudit(
     summary,
     powerMetrics: powerRes.powerMetrics,
     diffPairMetrics: diffRes.diffPairMetrics,
+    decouplingInsights: layoutRes.decouplingInsights,
     findings,
   };
 }

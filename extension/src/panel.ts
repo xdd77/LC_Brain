@@ -1,6 +1,7 @@
 import case1Json from "../../examples/case1-power-silkscreen/board.snapshot.json";
 import case2Json from "../../examples/case2-usb-hub-diffpair/board.snapshot.json";
 import case3Json from "../../examples/case3-dense-conflict-rollback/board.snapshot.json";
+import case4Json from "../../examples/case4-mcu-layout-brain/board.snapshot.json";
 import { runBoardAudit } from "../../src/core/audit-engine.js";
 import { buildFixPlan } from "../../src/core/fixers/fix-planner.js";
 import { executeFixPlanTransactional } from "../../src/core/fixers/transaction-executor.js";
@@ -284,7 +285,11 @@ function renderFindings(): void {
   const q = searchQuery.trim().toLowerCase();
   const items = currentAudit.findings.filter((f) => {
     const passFilter =
-      currentFilter === "all" || f.severity === currentFilter || f.tier === currentFilter;
+      currentFilter === "all" ||
+      (currentFilter === "brain" &&
+        (f.category === "layout_brain" || f.category === "circuit_semantic")) ||
+      f.severity === currentFilter ||
+      f.tier === currentFilter;
     if (!passFilter) return false;
     if (!q) return true;
     const hay = `${f.id} ${f.net ?? ""} ${f.primitiveId ?? ""} ${f.message} ${f.recommendation}`.toLowerCase();
@@ -304,16 +309,32 @@ function renderFindings(): void {
       const posText = f.position
         ? `(${f.position.x.toFixed(1)}, ${f.position.y.toFixed(1)}) mil`
         : "";
-      const isSelected = Boolean(f.primitiveId && highlightedPrimIds.has(f.primitiveId));
-      const focusBtn = f.primitiveId
-        ? `<button class="sm" data-focus-ids="${escapeHtml(f.primitiveId)}">🎯 定位高亮</button>`
+      const isSelected = Boolean(
+        (f.primitiveId && highlightedPrimIds.has(f.primitiveId)) ||
+          (f.secondaryPrimitiveId && highlightedPrimIds.has(f.secondaryPrimitiveId)),
+      );
+      const focusTarget = f.primitiveId
+        ? f.secondaryPrimitiveId
+          ? `${f.primitiveId},${f.secondaryPrimitiveId}`
+          : f.primitiveId
         : "";
+      const focusLabel = f.secondaryPrimitiveId ? "🎯 双高亮关联对" : "🎯 定位高亮";
+      const focusBtn = focusTarget
+        ? `<button class="sm" data-focus-ids="${escapeHtml(focusTarget)}">${focusLabel}</button>`
+        : "";
+      const brainTag =
+        f.category === "layout_brain"
+          ? `<span class="badge info">布局大脑</span>`
+          : f.category === "circuit_semantic"
+            ? `<span class="badge info">电路防呆</span>`
+            : "";
       const waiveBtn = `<button class="sm ghost" data-waive-id="${escapeHtml(f.id)}">忽略</button>`;
       return `
-        <div class="card sev-${escapeHtml(f.severity)} ${isSelected ? "is-selected" : ""}" style="--idx:${Math.min(idx, 12)}" data-card-prim="${escapeHtml(f.primitiveId ?? "")}">
+        <div class="card sev-${escapeHtml(f.severity)} ${isSelected ? "is-selected" : ""}" style="--idx:${Math.min(idx, 12)}" data-card-prim="${escapeHtml(focusTarget)}">
           <div class="card-head">
             <div class="card-meta">
               <span class="badge ${escapeHtml(f.severity)}">${escapeHtml(f.id)}</span>
+              ${brainTag}
               <span class="badge tier">${escapeHtml(tierMap[f.tier] ?? f.tier)}</span>
               ${f.net ? `<span>${escapeHtml(f.net)}</span>` : ""}
               ${f.primitiveId ? `<span>#${escapeHtml(f.primitiveId)}</span>` : ""}
@@ -406,12 +427,47 @@ function renderFixTab(): void {
 }
 
 function renderMetricsTab(): void {
+  const decapWrap = byId("decapTableWrap");
   const pWrap = byId("powerTableWrap");
   const dWrap = byId("diffTableWrap");
   if (!currentAudit) {
+    decapWrap.innerHTML = `<div class="empty">暂无芯片去耦分析数据。</div>`;
     pWrap.innerHTML = `<div class="empty">暂无电源网络分析数据。</div>`;
     dWrap.innerHTML = `<div class="empty">暂无差分网络分析数据。</div>`;
     return;
+  }
+
+  const decaps = currentAudit.decouplingInsights ?? [];
+  if (decaps.length === 0) {
+    decapWrap.innerHTML = `<div class="empty">当前快照未包含 IC 器件去耦拓扑信息。</div>`;
+  } else {
+    const rows = decaps
+      .map((item) => {
+        const statusText =
+          item.status === "optimal"
+            ? "✅ 紧贴良好"
+            : item.status === "far"
+              ? `⚠️ 过远 (${item.distanceMil} mil)`
+              : "❌ 缺失电容";
+        const focusIds = item.capPrimitiveId
+          ? `${item.icPadId},${item.capPrimitiveId}`
+          : item.icPadId;
+        return `<tr>
+          <td>${escapeHtml(item.icDesignator)}${item.icName ? ` <span style="color:var(--muted)">(${escapeHtml(item.icName)})</span>` : ""}</td>
+          <td>${escapeHtml(item.powerNet)}</td>
+          <td>${escapeHtml(item.capDesignator ?? "-")}</td>
+          <td>${item.distanceMil !== null ? `${item.distanceMil} mil` : "-"}</td>
+          <td>${statusText}</td>
+          <td><button class="sm" data-focus-ids="${escapeHtml(focusIds)}">🎯 定位</button></td>
+        </tr>`;
+      })
+      .join("");
+    decapWrap.innerHTML = `
+      <table>
+        <thead><tr><th>芯片</th><th>电源网络</th><th>最近电容</th><th>引脚间距</th><th>状态</th><th>操作</th></tr></thead>
+        <tbody>${rows}</tbody>
+      </table>
+    `;
   }
 
   if (currentAudit.powerMetrics.length === 0) {
@@ -799,6 +855,16 @@ function bindEvents(): void {
       byId<HTMLInputElement>("powerInput").value = "+5V=2.0";
       applySnapshotAnalysis(case3Json as unknown as BoardSnapshot, true, { resetWaivers: true });
       showToast("已载入样例 3（2D 几何避障拦截 + 双对象冲突高亮）", "ok");
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : String(err), "err");
+    }
+  });
+  byId("btnDemo4").addEventListener("click", () => {
+    try {
+      byId<HTMLSelectElement>("profileSelect").value = "jlc-2layer-free-1oz";
+      byId<HTMLInputElement>("powerInput").value = "";
+      applySnapshotAnalysis(case4Json as unknown as BoardSnapshot, true, { resetWaivers: true });
+      showToast("已载入样例 4（STM32 去耦距离、晶振跨线、ESD 逆序与电路语义防呆）", "ok");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }

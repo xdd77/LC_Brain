@@ -43,6 +43,7 @@ export function applyFixActionsToSnapshot(
     vias: (snapshot.vias ?? []).map((v) => ({ ...v })),
     pads: snapshot.pads.map((p) => ({ ...p })),
     strings: snapshot.strings.map((s) => ({ ...s })),
+    components: snapshot.components?.map((c) => ({ ...c, padIds: [...c.padIds] })),
     netRules: snapshot.netRules.map((r) => ({
       ...r,
       ...(Array.isArray(r.sub) ? { sub: r.sub.map((s) => ({ ...s })) } : {}),
@@ -176,6 +177,9 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
     includePt(b.minX, b.minY, 4);
     includePt(b.maxX, b.maxY, 4);
   }
+  for (const c of snapshot.components ?? []) {
+    includePt(c.x, c.y, 45);
+  }
 
   if (!Number.isFinite(minX) || !Number.isFinite(maxX)) {
     return `<svg class="pcb-svg" viewBox="0 0 400 150" xmlns="http://www.w3.org/2000/svg">
@@ -238,6 +242,54 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
     const bh = rawH * 1.1;
     parts.push(
       `<rect x="${bx.toFixed(1)}" y="${by.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${(strokeUnit * 3).toFixed(1)}" fill="rgba(15,23,42,0.48)" stroke="rgba(100,116,139,0.32)" stroke-width="${(strokeUnit * 0.7).toFixed(2)}" stroke-dasharray="${(strokeUnit * 3).toFixed(1)} ${(strokeUnit * 2).toFixed(1)}" />`,
+    );
+  }
+
+  // Component courtyards & designator labels
+  const padLookup = new Map(snapshot.pads.map((p) => [p.primitiveId, p]));
+  for (const c of snapshot.components ?? []) {
+    let cMinX = Number.POSITIVE_INFINITY;
+    let cMinY = Number.POSITIVE_INFINITY;
+    let cMaxX = Number.NEGATIVE_INFINITY;
+    let cMaxY = Number.NEGATIVE_INFINITY;
+    for (const pid of c.padIds) {
+      const p = padLookup.get(pid);
+      if (!p) continue;
+      const b = padBoundingBox(p);
+      if (b.minX < cMinX) cMinX = b.minX;
+      if (-b.maxY < cMinY) cMinY = -b.maxY;
+      if (b.maxX > cMaxX) cMaxX = b.maxX;
+      if (-b.minY > cMaxY) cMaxY = -b.minY;
+    }
+    if (!Number.isFinite(cMinX)) {
+      cMinX = c.x - 35;
+      cMaxX = c.x + 35;
+      cMinY = -c.y - 25;
+      cMaxY = -c.y + 25;
+    } else {
+      const padM = Math.max(10, strokeUnit * 2.2);
+      cMinX -= padM;
+      cMinY -= padM;
+      cMaxX += padM;
+      cMaxY += padM;
+    }
+    const isHi = highlighted.has(c.primitiveId);
+    const isErr = errorPrimIds.has(c.primitiveId);
+    const isWarn = warnPrimIds.has(c.primitiveId);
+    const stroke = isHi
+      ? "#38bdf8"
+      : isErr
+        ? "rgba(251,113,133,0.85)"
+        : isWarn
+          ? "rgba(251,191,36,0.8)"
+          : "rgba(148,163,184,0.38)";
+    const info = `器件 ${c.designator}${c.name ? ` (${c.name})` : ""} · (${c.x}, ${c.y}) mil`;
+    const fontSz = Math.max(strokeUnit * 3.2, Math.min((cMaxY - cMinY) * 0.28, vbH * 0.085));
+    parts.push(
+      `<g class="pcb-prim ${isHi ? "is-hi" : ""}" data-prim-id="${esc(c.primitiveId)}" data-prim-info="${esc(info)}">
+        <rect x="${cMinX.toFixed(1)}" y="${cMinY.toFixed(1)}" width="${(cMaxX - cMinX).toFixed(1)}" height="${(cMaxY - cMinY).toFixed(1)}" rx="${(strokeUnit * 1.6).toFixed(1)}" fill="${isHi ? "rgba(56,189,248,0.12)" : "rgba(30,41,59,0.28)"}" stroke="${stroke}" stroke-width="${(strokeUnit * (isHi ? 1.15 : 0.65)).toFixed(2)}" />
+        <text x="${((cMinX + cMaxX) / 2).toFixed(1)}" y="${(cMinY - strokeUnit * 1.1).toFixed(1)}" text-anchor="middle" fill="${isHi ? "#7dd3fc" : "#94a3b8"}" font-size="${fontSz.toFixed(1)}" font-family="Consolas, monospace" font-weight="700">${esc(c.designator)}</text>
+      </g>`,
     );
   }
 
@@ -356,6 +408,8 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
     if (v) hiCenters.push({ x: v.x, y: -v.y });
     const s = snapshot.strings.find((x) => x.primitiveId === id);
     if (s) hiCenters.push({ x: s.x, y: -s.y });
+    const comp = (snapshot.components ?? []).find((x) => x.primitiveId === id);
+    if (comp) hiCenters.push({ x: comp.x, y: -comp.y });
   }
 
   if (hiCenters.length >= 2) {
