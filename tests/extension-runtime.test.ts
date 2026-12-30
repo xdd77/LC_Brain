@@ -296,7 +296,10 @@ test("packaged dist/index.js resolves lexical eda binding when globalThis.eda is
 
   exportsObj.about();
   assert.equal(dialogCalls.length, 1);
-  assert.match(dialogCalls[0].content, /LC-Brain v0\.6\.0/);
+  assert.match(
+    dialogCalls[0].content,
+    new RegExp(`LC-Brain v${String(manifest.version).replaceAll(".", "\\.")}`),
+  );
   assert.equal(dialogCalls[0].buttonTitle, "确定");
 
   await exportsObj.openWorkbench();
@@ -332,4 +335,22 @@ test("pcb-minimap renders interactive 2D SVG radar and applies visual sandbox fi
   assert.ok(touchedIds.includes("c1_silk_u1"));
   const auditAfter = runBoardAudit(nextSnapshot, { powerOverrides: { "+5V": 2.0 } });
   assert.ok(auditAfter.summary.healthScore > auditBefore.summary.healthScore);
+
+  // Case 4: applyFixActionsToSnapshot moves unrouted C1 + its pads and resolves LAYOUT-DECAP-1
+  const case4 = JSON.parse(
+    readFileSync(
+      new URL("../examples/case4-mcu-layout-brain/board.snapshot.json", import.meta.url),
+      "utf-8",
+    ),
+  );
+  const c4Before = runBoardAudit(case4);
+  const c4Plan = buildFixPlan(case4, c4Before, { level: "layout" });
+  const { nextSnapshot: c4Next, touchedIds: c4Touched } = applyFixActionsToSnapshot(
+    case4,
+    c4Plan.actions,
+  );
+  assert.ok(c4Touched.includes("comp_c1_far"));
+  const c4After = runBoardAudit(c4Next);
+  assert.equal(c4After.findings.some((f) => f.id.startsWith("LAYOUT-DECAP-")), false);
+  assert.ok(c4After.summary.healthScore >= c4Before.summary.healthScore + 15);
 });

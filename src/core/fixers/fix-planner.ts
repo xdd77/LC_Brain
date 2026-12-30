@@ -10,6 +10,7 @@ import type {
 } from "../../types/pcb.js";
 import { computeMaxSafeLineWidthMil, findSafeSilkscreenPosition } from "../geometry/clearance.js";
 import { isCopperLayer, isInnerCopperLayer, isSilkscreenLayer } from "../geometry/primitives.js";
+import { planActiveLayoutAssistance } from "./layout-assistant.js";
 
 export interface BuildFixPlanOptions {
   level?: FixLevel;
@@ -267,6 +268,17 @@ export function buildFixPlan(
         reason: `调整丝印线宽/字高至清晰印刷标准 (>= ${profile.minSilkWidthMil}/${profile.minSilkHeightMil} mil)`,
       });
     }
+  }
+
+  if (level === "layout") {
+    const alreadySilk = new Set<string>(
+      actions
+        .filter((a): a is Extract<FixAction, { kind: "move_silkscreen" }> => a.kind === "move_silkscreen")
+        .map((a) => a.primitiveId),
+    );
+    const activeLayout = planActiveLayoutAssistance(snapshot, auditReport, alreadySilk);
+    actions.push(...activeLayout.actions);
+    skipped.push(...activeLayout.skipped);
   }
 
   return {

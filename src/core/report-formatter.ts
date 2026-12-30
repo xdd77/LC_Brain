@@ -106,6 +106,31 @@ export function formatAuditReportMarkdown(report: AuditReport): string {
   }
   lines.push("");
 
+  if (report.moduleClusters && report.moduleClusters.length > 0) {
+    lines.push(`## 二（附）、电路功能模块聚类与芯片去耦分析`);
+    lines.push("");
+    for (const mc of report.moduleClusters) {
+      lines.push(
+        `- **${mc.name}（\`${mc.id}\`）**：器件 ${mc.designators.map((d) => `\`${d}\``).join(", ")} ｜ 质心 \`(${mc.centroid.x}, ${mc.centroid.y}) mil\` ｜ 跨度 \`${mc.spanMil} mil\``,
+      );
+    }
+    if (report.decouplingInsights && report.decouplingInsights.length > 0) {
+      lines.push("");
+      for (const di of report.decouplingInsights) {
+        const st =
+          di.status === "optimal"
+            ? `✅ 紧贴良好 (${di.distanceMil} mil)`
+            : di.status === "far"
+              ? `⚠️ 偏远 (${di.distanceMil} mil)`
+              : `❌ 缺失电容`;
+        lines.push(
+          `- **去耦核查 \`${di.icDesignator}\` (\`${di.powerNet}\`)**：最近电容 \`${di.capDesignator ?? "无"}\` → ${st}`,
+        );
+      }
+    }
+    lines.push("");
+  }
+
   lines.push(`## 三、分级隐患与整改建议清单`);
   lines.push("");
   if (report.findings.length === 0) {
@@ -142,6 +167,8 @@ function describeFixAction(action: FixAction): string {
       return `加粗导线 \`${action.primitiveId}\`（网络 \`${action.net}\`，${action.beforeWidthMil} → ${action.targetWidthMil} mil）`;
     case "move_silkscreen":
       return `调整丝印 "${action.text}"（\`${action.primitiveId}\`，(${action.beforeX}, ${action.beforeY}) → (${action.afterX}, ${action.afterY}) mil，${action.directionLabel}）`;
+    case "move_component":
+      return `预布局贴靠器件 \`${action.designator}\`（\`${action.primitiveId}\`，(${action.beforeX}, ${action.beforeY}) → (${action.afterX}, ${action.afterY}) mil，目标 ${action.targetAnchorLabel}）`;
   }
 }
 

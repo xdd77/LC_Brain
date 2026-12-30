@@ -79,6 +79,8 @@ function describeAction(a: FixAction): string {
       return `加粗导线 ${a.primitiveId}（${a.net}：${a.beforeWidthMil} → ${a.targetWidthMil} mil）`;
     case "move_silkscreen":
       return `挪移丝印 "${a.text}"（${a.primitiveId} → ${a.directionLabel}，净空 ${a.clearanceAfterMil} mil）`;
+    case "move_component":
+      return `预布局贴靠 ${a.designator} → ${a.targetAnchorLabel}（新间距 ${a.distanceAfterMil} mil）`;
   }
 }
 
@@ -375,7 +377,9 @@ function renderFixTab(): void {
       .map((a, idx) => {
         const checked = selectedActionIds.has(a.id) ? "checked" : "";
         const primId =
-          a.kind === "widen_line" || a.kind === "move_silkscreen" ? a.primitiveId : "";
+          a.kind === "widen_line" || a.kind === "move_silkscreen" || a.kind === "move_component"
+            ? a.primitiveId
+            : "";
         const focusBtn = primId
           ? `<button class="sm" data-focus-ids="${escapeHtml(primId)}">🎯 定位</button>`
           : "";
@@ -427,14 +431,41 @@ function renderFixTab(): void {
 }
 
 function renderMetricsTab(): void {
+  const clusterWrap = byId("moduleClusterWrap");
   const decapWrap = byId("decapTableWrap");
   const pWrap = byId("powerTableWrap");
   const dWrap = byId("diffTableWrap");
   if (!currentAudit) {
+    clusterWrap.innerHTML = `<div class="empty">暂无功能模块聚类数据。</div>`;
     decapWrap.innerHTML = `<div class="empty">暂无芯片去耦分析数据。</div>`;
     pWrap.innerHTML = `<div class="empty">暂无电源网络分析数据。</div>`;
     dWrap.innerHTML = `<div class="empty">暂无差分网络分析数据。</div>`;
     return;
+  }
+
+  const clusters = currentAudit.moduleClusters ?? [];
+  if (clusters.length === 0) {
+    clusterWrap.innerHTML = `<div class="empty">当前快照未包含器件连接拓扑信息。</div>`;
+  } else {
+    clusterWrap.innerHTML = clusters
+      .map((mc, idx) => {
+        const focusIds = mc.componentIds.join(",");
+        return `
+          <div class="card sev-info" style="--idx:${Math.min(idx, 6)}">
+            <div class="card-head">
+              <div class="card-meta">
+                <span class="badge info">${escapeHtml(mc.id)}</span>
+                <strong style="color:var(--text);font-family:var(--font);">${escapeHtml(mc.name)}</strong>
+                <span>质心 (${mc.centroid.x}, ${mc.centroid.y}) mil · 跨度 ${mc.spanMil} mil</span>
+              </div>
+              <button class="sm" data-focus-ids="${escapeHtml(focusIds)}">🎯 高亮整组模块 (${mc.designators.length})</button>
+            </div>
+            <div class="card-msg">器件：<code>${escapeHtml(mc.designators.join(", "))}</code></div>
+            ${mc.keyNets.length > 0 ? `<div class="card-rec">核心关联网络：${escapeHtml(mc.keyNets.join(" · "))}</div>` : ""}
+          </div>
+        `;
+      })
+      .join("");
   }
 
   const decaps = currentAudit.decouplingInsights ?? [];
@@ -694,7 +725,11 @@ async function handleApplySelectedFixes(): Promise<void> {
 
     repairedPrimIds.clear();
     for (const r of lastAppliedBatch) {
-      if (r.action.kind === "widen_line" || r.action.kind === "move_silkscreen") {
+      if (
+        r.action.kind === "widen_line" ||
+        r.action.kind === "move_silkscreen" ||
+        r.action.kind === "move_component"
+      ) {
         repairedPrimIds.add(r.action.primitiveId);
       }
     }
@@ -863,8 +898,10 @@ function bindEvents(): void {
     try {
       byId<HTMLSelectElement>("profileSelect").value = "jlc-2layer-free-1oz";
       byId<HTMLInputElement>("powerInput").value = "";
+      currentFixLevel = "layout";
+      byId<HTMLSelectElement>("fixLevelSelect").value = "layout";
       applySnapshotAnalysis(case4Json as unknown as BoardSnapshot, true, { resetWaivers: true });
-      showToast("已载入样例 4（STM32 去耦距离、晶振跨线、ESD 逆序与电路语义防呆）", "ok");
+      showToast("已载入样例 4（可切到「安全修板」一键将未布线去耦电容 C1 自动吸附至 U1 电源脚旁 + 扶正倒置丝印 R1）", "ok");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }

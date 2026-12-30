@@ -171,6 +171,7 @@ for (const action of plan.actions || []) {
       const targetOpts = { x: action.afterX, y: action.afterY };
       if (action.afterLineWidth !== undefined) targetOpts.lineWidth = action.afterLineWidth;
       if (action.afterFontSize !== undefined) targetOpts.fontSize = action.afterFontSize;
+      if (action.afterRotation !== undefined) targetOpts.rotation = action.afterRotation;
 
       await eda.pcb_PrimitiveString.modify(action.primitiveId, targetOpts);
       const refreshed = await eda.pcb_PrimitiveString.get(action.primitiveId);
@@ -192,6 +193,7 @@ for (const action of plan.actions || []) {
         const revertOpts = { x: action.beforeX, y: action.beforeY };
         if (action.beforeLineWidth !== undefined) revertOpts.lineWidth = action.beforeLineWidth;
         if (action.beforeFontSize !== undefined) revertOpts.fontSize = action.beforeFontSize;
+        if (action.beforeRotation !== undefined) revertOpts.rotation = action.beforeRotation;
 
         await eda.pcb_PrimitiveString.modify(action.primitiveId, revertOpts);
         const revObj = await eda.pcb_PrimitiveString.get(action.primitiveId);
@@ -225,6 +227,79 @@ for (const action of plan.actions || []) {
         action,
         status: "failed",
         detail: "修改丝印异常: " + String(err),
+      });
+    }
+    continue;
+  }
+
+  if (action.kind === "move_component") {
+    try {
+      if (!eda.pcb_PrimitiveComponent || typeof eda.pcb_PrimitiveComponent.modify !== "function") {
+        results.push({
+          action,
+          status: "failed",
+          detail: "当前客户端未提供 pcb_PrimitiveComponent.modify 接口",
+        });
+        continue;
+      }
+      const targetOpts = { x: action.afterX, y: action.afterY };
+      if (action.afterRotation !== undefined) targetOpts.rotation = action.afterRotation;
+
+      await eda.pcb_PrimitiveComponent.modify(action.primitiveId, targetOpts);
+      const refreshed = eda.pcb_PrimitiveComponent.get
+        ? await eda.pcb_PrimitiveComponent.get(action.primitiveId)
+        : null;
+      const rx = refreshed ? refreshed.getState_X() : undefined;
+      const ry = refreshed ? refreshed.getState_Y() : undefined;
+      if (rx === undefined || ry === undefined || Math.abs(rx - action.afterX) > 1e-1 || Math.abs(ry - action.afterY) > 1e-1) {
+        results.push({
+          action,
+          status: "failed",
+          detail: "贴靠器件后回读坐标不匹配（期望 (" + action.afterX + ", " + action.afterY + ")）",
+          readBack: { x: rx, y: ry },
+        });
+        continue;
+      }
+
+      const afterDrc = await safeCheckDrc();
+      const delta = diffDrcViolations(committedViolations, afterDrc.violations || []);
+      if (!delta.safeToCommit) {
+        const revertOpts = { x: action.beforeX, y: action.beforeY };
+        if (action.beforeRotation !== undefined) revertOpts.rotation = action.beforeRotation;
+        await eda.pcb_PrimitiveComponent.modify(action.primitiveId, revertOpts);
+        const revObj = eda.pcb_PrimitiveComponent.get
+          ? await eda.pcb_PrimitiveComponent.get(action.primitiveId)
+          : null;
+        const vx = revObj ? revObj.getState_X() : undefined;
+        const vy = revObj ? revObj.getState_Y() : undefined;
+        const revertedExact =
+          vx !== undefined &&
+          vy !== undefined &&
+          Math.abs(vx - action.beforeX) <= 1e-1 &&
+          Math.abs(vy - action.beforeY) <= 1e-1;
+
+        results.push({
+          action,
+          status: "rolled_back",
+          detail: "贴靠器件 " + action.designator + " 触发 " + delta.introduced.length + " 条新增 DRC 违例，已自动回滚至 (" + action.beforeX + ", " + action.beforeY + ")",
+          readBack: { x: vx, y: vy },
+          introducedViolations: delta.introduced,
+          revertedExact,
+        });
+      } else {
+        committedViolations = afterDrc.violations || [];
+        results.push({
+          action,
+          status: "applied",
+          detail: "器件 " + action.designator + " 已安全贴靠至 (" + rx + ", " + ry + ") mil（DRC 零新增违例）",
+          readBack: { x: rx, y: ry },
+        });
+      }
+    } catch (err) {
+      results.push({
+        action,
+        status: "failed",
+        detail: "移动器件异常: " + String(err),
       });
     }
   }

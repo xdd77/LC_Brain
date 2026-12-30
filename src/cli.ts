@@ -70,7 +70,7 @@ export interface ParsedCliCommand {
   force?: boolean;
 }
 
-const HELP_TEXT = `LC-Brain v0.6.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
+const HELP_TEXT = `LC-Brain v0.7.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
 
 Usage:
   lc-brain <command> [options]
@@ -89,7 +89,7 @@ Commands:
     --no-drc                  Skip running live pcb_Drc.checkDetailed()
     --json                    Print AuditReport as JSON instead of Markdown
   fix [options]               Plan (dry-run default) or apply safe transactional PCB fixes
-    --level <rules|safe>      Fix level: "rules" (tier 1 only) or "safe" (tier 1+2, default)
+    --level <rules|safe|layout> Fix level: "rules" (tier 1), "safe" (tier 1+2, default), or "layout" (+ decap snap & silkscreen normalizer)
     --apply                   Execute mutations live in JLCEDA Pro with DRC rollback guard
     --profile <id>            Process profile id (default: jlc-2layer-free-1oz)
     --power <NET=A,...>       Override expected rail currents
@@ -221,8 +221,8 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
   if (first === "fix") {
     const fixArgs = argv.slice(1);
     const rawLevel = readFlagValue(fixArgs, "--level") ?? "safe";
-    if (rawLevel !== "rules" && rawLevel !== "safe") {
-      throw new Error(`Invalid --level value "${rawLevel}". Use "rules" or "safe".`);
+    if (rawLevel !== "rules" && rawLevel !== "safe" && rawLevel !== "layout") {
+      throw new Error(`Invalid --level value "${rawLevel}". Use "rules", "safe", or "layout".`);
     }
     const apply = fixArgs.includes("--apply");
     const common = parseBoardCommonFlags(fixArgs);

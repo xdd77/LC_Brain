@@ -59,7 +59,7 @@ async function loadSnapshot(options: {
 export function createLcBrainMcpServer(): McpServer {
   const server = new McpServer({
     name: "lc-brain",
-    version: "0.6.0",
+    version: "0.7.0",
   });
 
   server.tool(
@@ -250,7 +250,7 @@ export function createLcBrainMcpServer(): McpServer {
     "lc_brain_plan_safe_fix",
     "生成经过 2D 几何避障预检的分级修复预演计划（Dry-Run，绝不修改 PCB 画布）。执行实机修复前务必先调用本工具预览。",
     {
-      level: z.enum(["rules", "safe"]).optional().describe("rules=仅一档规则写回，safe=一档规则+二档2D安全微调（默认 safe）"),
+      level: z.enum(["rules", "safe", "layout"]).optional().describe("rules=仅一档规则写回，safe=一档+二档2D安全微调（默认），layout=额外包含未布线去耦电容贴靠吸附与全板丝印朝向规范化"),
       profileId: z.string().optional().describe("工艺档位 ID"),
       powerOverrides: z.record(z.string(), z.number().positive()).optional().describe("关键网络电流覆盖"),
       tempRiseC: z.number().positive().optional().describe("允许温升 °C"),
@@ -291,7 +291,7 @@ export function createLcBrainMcpServer(): McpServer {
     "在正在运行的嘉立创 EDA PCB 上事务执行安全修复（带 DRC 签名差量比对与自动回滚，绝不自动保存工程）。必须显式传入 confirmApply: true。",
     {
       confirmApply: z.boolean().describe("必须设为 true 确认在当前打开的 PCB 上执行事务修改；否则拒绝执行"),
-      level: z.enum(["rules", "safe"]).optional().describe("修复级别，默认 safe"),
+      level: z.enum(["rules", "safe", "layout"]).optional().describe("修复级别，默认 safe（可选 layout 启用预布局去耦电容贴靠与丝印规范化）"),
       profileId: z.string().optional().describe("工艺档位 ID"),
       powerOverrides: z.record(z.string(), z.number().positive()).optional().describe("关键网络电流覆盖"),
       tempRiseC: z.number().positive().optional().describe("允许温升 °C"),

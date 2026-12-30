@@ -779,7 +779,7 @@
         <div class="brand">
           <span class="brand-logo"><span class="brand-dot"></span></span>
           <span>LC-Brain 智能体检与修板</span>
-          <span class="version-tag">v0.6.0</span>
+          <span class="version-tag">v0.7.0</span>
         </div>
         <div class="top-actions">
           <button id="btnToggleRadar" class="sm ghost" type="button" title="展开/收起 2D PCB 拓扑雷达视图">🗺️ 2D 视图</button>
@@ -878,8 +878,9 @@
 
       <div id="tab-fix" class="tab-pane hidden">
         <div class="action-bar">
-          <select id="fixLevelSelect" title="修复级别" style="width:auto;min-width:165px;">
+          <select id="fixLevelSelect" title="修复级别" style="width:auto;min-width:190px;">
             <option value="safe">一档写规则 + 二档安全修复</option>
+            <option value="layout">一档 + 二档 + 智能布局整理（去耦吸附/全板丝印）</option>
             <option value="rules">仅一档写规则（零图形改动）</option>
           </select>
           <button id="btnSelectAllFixes" class="sm" type="button">全选</button>
@@ -895,6 +896,8 @@
       </div>
 
       <div id="tab-metrics" class="tab-pane hidden">
+        <div class="section-title">🧩 电路功能模块自动聚类</div>
+        <div id="moduleClusterWrap"><div class="empty">当工程包含器件信息时自动生成功能模块分区拓扑。</div></div>
         <div class="section-title">🧠 芯片电源引脚去耦电容距离核查</div>
         <div id="decapTableWrap"><div class="empty">当工程包含器件信息（U*/C*）时自动生成去耦回路分析。</div></div>
         <div class="section-title">电源与地网络载流瓶颈核查</div>

@@ -117,7 +117,26 @@ export function applyFixActionsToSnapshot(
         str.y = action.afterY;
         if (action.afterLineWidth !== undefined) str.lineWidth = action.afterLineWidth;
         if (action.afterFontSize !== undefined) str.fontSize = action.afterFontSize;
+        if (action.afterRotation !== undefined) str.rotation = action.afterRotation;
         touchedIds.push(str.primitiveId);
+      }
+    } else if (action.kind === "move_component") {
+      const comp = next.components?.find((c) => c.primitiveId === action.primitiveId);
+      if (comp) {
+        const dx = action.afterX - comp.x;
+        const dy = action.afterY - comp.y;
+        comp.x = action.afterX;
+        comp.y = action.afterY;
+        if (action.afterRotation !== undefined) comp.rotation = action.afterRotation;
+        const padIdSet = new Set(comp.padIds);
+        for (const pad of next.pads) {
+          if (padIdSet.has(pad.primitiveId)) {
+            pad.x = Number((pad.x + dx).toFixed(2));
+            pad.y = Number((pad.y + dy).toFixed(2));
+            touchedIds.push(pad.primitiveId);
+          }
+        }
+        touchedIds.push(comp.primitiveId);
       }
     }
   }
@@ -245,6 +264,22 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
     );
   }
 
+  // Functional Module Cluster soft zone halos
+  const clusterPalette: Record<string, string> = {
+    mcu_core: "rgba(56,189,248,0.18)",
+    interface_protection: "rgba(245,158,11,0.16)",
+    power_regulation: "rgba(16,185,129,0.16)",
+    peripheral: "rgba(168,85,247,0.15)",
+  };
+  for (const mc of audit?.moduleClusters ?? []) {
+    if (mc.componentIds.length < 2) continue;
+    const r = Math.max(strokeUnit * 18, mc.spanMil * 0.42);
+    const strokeCol = clusterPalette[mc.kind] ?? "rgba(148,163,184,0.14)";
+    parts.push(
+      `<circle cx="${mc.centroid.x.toFixed(1)}" cy="${(-mc.centroid.y).toFixed(1)}" r="${r.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="${(strokeUnit * 0.85).toFixed(2)}" stroke-dasharray="${(strokeUnit * 2.5).toFixed(1)} ${(strokeUnit * 2).toFixed(1)}" pointer-events="none" />`,
+    );
+  }
+
   // Component courtyards & designator labels
   const padLookup = new Map(snapshot.pads.map((p) => [p.primitiveId, p]));
   for (const c of snapshot.components ?? []) {
@@ -274,21 +309,24 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
       cMaxY += padM;
     }
     const isHi = highlighted.has(c.primitiveId);
+    const isRep = repaired.has(c.primitiveId);
     const isErr = errorPrimIds.has(c.primitiveId);
     const isWarn = warnPrimIds.has(c.primitiveId);
-    const stroke = isHi
-      ? "#38bdf8"
-      : isErr
-        ? "rgba(251,113,133,0.85)"
-        : isWarn
-          ? "rgba(251,191,36,0.8)"
-          : "rgba(148,163,184,0.38)";
+    const stroke = isRep
+      ? "#10b981"
+      : isHi
+        ? "#38bdf8"
+        : isErr
+          ? "rgba(251,113,133,0.85)"
+          : isWarn
+            ? "rgba(251,191,36,0.8)"
+            : "rgba(148,163,184,0.38)";
     const info = `器件 ${c.designator}${c.name ? ` (${c.name})` : ""} · (${c.x}, ${c.y}) mil`;
     const fontSz = Math.max(strokeUnit * 3.2, Math.min((cMaxY - cMinY) * 0.28, vbH * 0.085));
     parts.push(
-      `<g class="pcb-prim ${isHi ? "is-hi" : ""}" data-prim-id="${esc(c.primitiveId)}" data-prim-info="${esc(info)}">
-        <rect x="${cMinX.toFixed(1)}" y="${cMinY.toFixed(1)}" width="${(cMaxX - cMinX).toFixed(1)}" height="${(cMaxY - cMinY).toFixed(1)}" rx="${(strokeUnit * 1.6).toFixed(1)}" fill="${isHi ? "rgba(56,189,248,0.12)" : "rgba(30,41,59,0.28)"}" stroke="${stroke}" stroke-width="${(strokeUnit * (isHi ? 1.15 : 0.65)).toFixed(2)}" />
-        <text x="${((cMinX + cMaxX) / 2).toFixed(1)}" y="${(cMinY - strokeUnit * 1.1).toFixed(1)}" text-anchor="middle" fill="${isHi ? "#7dd3fc" : "#94a3b8"}" font-size="${fontSz.toFixed(1)}" font-family="Consolas, monospace" font-weight="700">${esc(c.designator)}</text>
+      `<g class="pcb-prim ${isHi ? "is-hi" : ""} ${isRep ? "is-repaired" : ""}" data-prim-id="${esc(c.primitiveId)}" data-prim-info="${esc(info)}">
+        <rect x="${cMinX.toFixed(1)}" y="${cMinY.toFixed(1)}" width="${(cMaxX - cMinX).toFixed(1)}" height="${(cMaxY - cMinY).toFixed(1)}" rx="${(strokeUnit * 1.6).toFixed(1)}" fill="${isRep ? "rgba(16,185,129,0.14)" : isHi ? "rgba(56,189,248,0.12)" : "rgba(30,41,59,0.28)"}" stroke="${stroke}" stroke-width="${(strokeUnit * (isHi || isRep ? 1.2 : 0.65)).toFixed(2)}" />
+        <text x="${((cMinX + cMaxX) / 2).toFixed(1)}" y="${(cMinY - strokeUnit * 1.1).toFixed(1)}" text-anchor="middle" fill="${isRep ? "#6ee7b7" : isHi ? "#7dd3fc" : "#94a3b8"}" font-size="${fontSz.toFixed(1)}" font-family="Consolas, monospace" font-weight="700">${esc(c.designator)}</text>
       </g>`,
     );
   }

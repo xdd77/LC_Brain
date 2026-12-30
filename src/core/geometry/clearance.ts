@@ -335,7 +335,7 @@ export function findSafeSilkscreenPosition(
   str: PcbString,
   snapshot: BoardSnapshot,
   requiredClearanceMil: number,
-  overrideDims?: { lineWidth?: number; fontSize?: number },
+  overrideDims?: { lineWidth?: number; fontSize?: number; rotation?: number },
 ): SafeSilkscreenCandidate | null {
   const obstacleBoxes: BoundingBox2D[] = [];
 
@@ -360,6 +360,32 @@ export function findSafeSilkscreenPosition(
     obstacleBoxes.push(estimateStringBoundingBox(other));
   }
 
+  // First check if in-place (0 shift) already satisfies clearance under new dimensions/rotation
+  if (overrideDims?.rotation !== undefined || overrideDims?.fontSize !== undefined || overrideDims?.lineWidth !== undefined) {
+    const inPlaceBox = estimateStringBoundingBox({
+      ...str,
+      lineWidth: overrideDims?.lineWidth ?? str.lineWidth,
+      fontSize: overrideDims?.fontSize ?? str.fontSize,
+      rotation: overrideDims?.rotation ?? str.rotation,
+    });
+    let minInPlace = Number.POSITIVE_INFINITY;
+    for (const obs of obstacleBoxes) {
+      const d = boxDistanceMil(inPlaceBox, obs);
+      if (d < minInPlace) minInPlace = d;
+      if (minInPlace < requiredClearanceMil) break;
+    }
+    if (minInPlace >= requiredClearanceMil) {
+      return {
+        x: Number(str.x.toFixed(2)),
+        y: Number(str.y.toFixed(2)),
+        directionLabel: "原地朝向规整",
+        clearanceMil: Number.isFinite(minInPlace)
+          ? Number(minInPlace.toFixed(2))
+          : requiredClearanceMil,
+      };
+    }
+  }
+
   for (const radius of SEARCH_RADII_MIL) {
     let bestAtRadius: SafeSilkscreenCandidate | null = null;
 
@@ -372,6 +398,7 @@ export function findSafeSilkscreenPosition(
         y: candY,
         lineWidth: overrideDims?.lineWidth ?? str.lineWidth,
         fontSize: overrideDims?.fontSize ?? str.fontSize,
+        rotation: overrideDims?.rotation ?? str.rotation,
       });
 
       let minClearance = Number.POSITIVE_INFINITY;

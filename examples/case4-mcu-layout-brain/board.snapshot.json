@@ -136,14 +136,14 @@
     { "primitiveId": "c4_l_dp_1", "primitiveType": "Line", "net": "USB_DP", "layer": 1, "startX": 135, "startY": -305, "endX": 815, "endY": -305, "lineWidth": 10, "primitiveLock": false },
     { "primitiveId": "c4_l_dm_1", "primitiveType": "Line", "net": "USB_DM", "layer": 1, "startX": 135, "startY": -335, "endX": 815, "endY": -335, "lineWidth": 10, "primitiveLock": false },
     { "primitiveId": "c4_l_5v_under_xtal", "primitiveType": "Line", "net": "+5V", "layer": 1, "startX": 110, "startY": -260, "endX": 520, "endY": -560, "lineWidth": 24, "primitiveLock": false },
-    { "primitiveId": "c4_l_3v3", "primitiveType": "Line", "net": "+3V3", "layer": 1, "startX": 520, "startY": -260, "endX": 995, "endY": -110, "lineWidth": 14, "primitiveLock": false },
     { "primitiveId": "c4_l_led", "primitiveType": "Line", "net": "LED_DRV", "layer": 1, "startX": 590, "startY": -380, "endX": 900, "endY": -560, "lineWidth": 10, "primitiveLock": false }
   ],
   "arcs": [],
   "vias": [],
   "strings": [
-    { "primitiveId": "c4_s_u1", "text": "U1", "layer": 3, "x": 520, "y": -205, "fontSize": 36, "lineWidth": 6, "alignMode": 5 },
-    { "primitiveId": "c4_s_y1", "text": "Y1", "layer": 3, "x": 520, "y": -615, "fontSize": 34, "lineWidth": 6, "alignMode": 5 }
+    { "primitiveId": "c4_s_u1", "text": "U1", "layer": 3, "x": 520, "y": -340, "fontSize": 36, "lineWidth": 6, "alignMode": 5, "rotation": 0 },
+    { "primitiveId": "c4_s_y1", "text": "Y1", "layer": 3, "x": 520, "y": -615, "fontSize": 34, "lineWidth": 6, "alignMode": 5, "rotation": 0 },
+    { "primitiveId": "c4_s_r1", "text": "R1", "layer": 3, "x": 220, "y": -495, "fontSize": 32, "lineWidth": 6, "alignMode": 5, "rotation": 180 }
   ],
   "netRules": [
     { "type": "net", "name": "+5V", "Track": "24mil", "Safe Spacing": "6mil" },

@@ -296,3 +296,91 @@ test("executeFixPlanTransactional supports dry-run, happy path, and forced DRC r
   assert.equal(rolled.introducedViolations?.length, 1);
   assert.match(formatFixReportMarkdown(execReport), /已自动回滚/);
 });
+
+test("v0.7.0 active layout assistant snaps unrouted decoupling cap, normalizes 180-deg silkscreen, skips routed caps, and rolls back on DRC conflict", async () => {
+  const case4 = loadExampleSnapshot("examples/case4-mcu-layout-brain/board.snapshot.json");
+  const audit = runBoardAudit(case4, { profileId: "jlc-2layer-free-1oz" });
+
+  // Functional module clustering produces distinct module groups
+  assert.ok((audit.moduleClusters?.length ?? 0) >= 2);
+  assert.ok(audit.moduleClusters?.some((m) => m.kind === "mcu_core" && m.designators.includes("U1")));
+
+  // Layout-level fix plan schedules unrouted C1 snap + R1 180->0 silkscreen normalization
+  const plan = buildFixPlan(case4, audit, { level: "layout" });
+  const decapSnap = plan.actions.find((a) => a.kind === "move_component" && a.designator === "C1");
+  assert.ok(decapSnap && decapSnap.kind === "move_component");
+  assert.ok(decapSnap.distanceAfterMil <= 180, `expected <= 180 mil, got ${decapSnap.distanceAfterMil}`);
+
+  const silkNorm = plan.actions.find(
+    (a) => a.kind === "move_silkscreen" && a.primitiveId === "c4_s_r1",
+  );
+  assert.ok(silkNorm && silkNorm.kind === "move_silkscreen");
+  assert.equal(silkNorm.beforeRotation, 180);
+  assert.equal(silkNorm.afterRotation, 0);
+
+  // Verify that when C1 is already routed (has copper trace connected to p_c1_vdd), it is safely SKIPPED
+  const routedCase4: BoardSnapshot = {
+    ...structuredClone(case4),
+    lines: [
+      ...case4.lines,
+      {
+        primitiveId: "c4_l_3v3_routed",
+        primitiveType: "Line",
+        net: "+3V3",
+        layer: 1,
+        startX: 520,
+        startY: -260,
+        endX: 995,
+        endY: -110,
+        lineWidth: 14,
+        primitiveLock: false,
+      },
+    ],
+  };
+  const routedAudit = runBoardAudit(routedCase4, { profileId: "jlc-2layer-free-1oz" });
+  const routedPlan = buildFixPlan(routedCase4, routedAudit, { level: "layout" });
+  assert.equal(routedPlan.actions.some((a) => a.kind === "move_component"), false);
+  const skippedCap = routedPlan.skipped.find((s) => s.kind === "move_component" && s.primitiveId === "comp_c1_far");
+  assert.ok(skippedCap);
+  assert.equal(skippedCap.limitingObstacleId, "c4_l_3v3_routed");
+
+  // Transactional execution rolls back move_component when DRC introduces a violation
+  let compPos = { x: decapSnap.beforeX, y: decapSnap.beforeY };
+  const rollbackAdapter: BoardMutationAdapter = {
+    async runDrc(): Promise<DrcResult> {
+      if (compPos.x !== decapSnap.beforeX) {
+        return {
+          state: "failed",
+          totalCount: 1,
+          failedItems: 0,
+          violations: [
+            {
+              ruleName: "Courtyard",
+              errorType: "Component Overlap",
+              layerIds: [1],
+              position: { x: compPos.x, y: compPos.y },
+              obj1: "comp_c1_far",
+              obj1Type: "Component",
+              explanation: "Simulated hidden component courtyard conflict",
+              globalIndex: "err_comp_1",
+            },
+          ],
+        };
+      }
+      return { state: "passed", totalCount: 0, failedItems: 0, violations: [] };
+    },
+    async createDifferentialPair() { return true; },
+    async createNetClass() { return true; },
+    async modifyLineWidth(_id, w) { return w; },
+    async modifySilkscreen(_id, opts) { return opts; },
+    async modifyComponent(_id, opts) {
+      compPos = { x: opts.x, y: opts.y };
+      return { ...compPos, rotation: opts.rotation };
+    },
+  };
+  const subPlan = { ...plan, actions: [decapSnap] };
+  const exec = await executeFixPlanTransactional(subPlan, rollbackAdapter, { dryRun: false });
+  assert.equal(exec.summary.rolledBack, 1);
+  assert.equal(compPos.x, decapSnap.beforeX);
+  assert.equal(compPos.y, decapSnap.beforeY);
+});

@@ -349,6 +349,17 @@ export interface DecouplingInsight {
   status: "optimal" | "far" | "missing";
 }
 
+export interface FunctionalModuleCluster {
+  id: string;
+  name: string;
+  kind: "interface_protection" | "power_regulation" | "mcu_core" | "peripheral";
+  componentIds: string[];
+  designators: string[];
+  keyNets: string[];
+  centroid: DrcPosition;
+  spanMil: number;
+}
+
 export interface AuditReport {
   generatedAt: string;
   profile: ProcessProfile;
@@ -359,10 +370,11 @@ export interface AuditReport {
   powerMetrics: PowerNetMetric[];
   diffPairMetrics: DiffPairMetric[];
   decouplingInsights?: DecouplingInsight[];
+  moduleClusters?: FunctionalModuleCluster[];
   findings: Finding[];
 }
 
-export type FixLevel = "rules" | "safe";
+export type FixLevel = "rules" | "safe" | "layout";
 
 export interface RgbaColor {
   r: number;
@@ -418,14 +430,32 @@ export type FixAction =
       afterLineWidth?: number;
       beforeFontSize?: number;
       afterFontSize?: number;
+      beforeRotation?: number;
+      afterRotation?: number;
       directionLabel: string;
       clearanceAfterMil: number;
+      reason: string;
+    }
+  | {
+      id: string;
+      tier: "safe_autofix";
+      kind: "move_component";
+      primitiveId: string;
+      designator: string;
+      beforeX: number;
+      beforeY: number;
+      afterX: number;
+      afterY: number;
+      beforeRotation?: number;
+      afterRotation?: number;
+      targetAnchorLabel: string;
+      distanceAfterMil: number;
       reason: string;
     };
 
 export interface SkippedFixItem {
   primitiveId: string;
-  kind: "widen_line" | "move_silkscreen";
+  kind: "widen_line" | "move_silkscreen" | "move_component";
   net?: string;
   reason: string;
   limitingObstacleId?: string;

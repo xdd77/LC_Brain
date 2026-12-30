@@ -13,6 +13,13 @@ export interface SilkscreenModifyPayload {
   y?: number;
   lineWidth?: number;
   fontSize?: number;
+  rotation?: number;
+}
+
+export interface ComponentModifyPayload {
+  x: number;
+  y: number;
+  rotation?: number;
 }
 
 export interface BoardMutationAdapter {
@@ -24,6 +31,10 @@ export interface BoardMutationAdapter {
     primitiveId: string,
     options: SilkscreenModifyPayload,
   ): Promise<SilkscreenModifyPayload | null>;
+  modifyComponent?(
+    primitiveId: string,
+    options: ComponentModifyPayload,
+  ): Promise<ComponentModifyPayload | null>;
 }
 
 export interface ExecuteFixOptions {
@@ -201,6 +212,7 @@ export async function executeFixPlanTransactional(
           y: action.afterY,
           ...(action.afterLineWidth !== undefined ? { lineWidth: action.afterLineWidth } : {}),
           ...(action.afterFontSize !== undefined ? { fontSize: action.afterFontSize } : {}),
+          ...(action.afterRotation !== undefined ? { rotation: action.afterRotation } : {}),
         };
         const readBack = await adapter.modifySilkscreen(action.primitiveId, targetOpts);
         const xMatch =
@@ -226,6 +238,7 @@ export async function executeFixPlanTransactional(
             y: action.beforeY,
             ...(action.beforeLineWidth !== undefined ? { lineWidth: action.beforeLineWidth } : {}),
             ...(action.beforeFontSize !== undefined ? { fontSize: action.beforeFontSize } : {}),
+            ...(action.beforeRotation !== undefined ? { rotation: action.beforeRotation } : {}),
           };
           const reverted = await adapter.modifySilkscreen(action.primitiveId, revertOpts);
           const revertedExact =
@@ -257,6 +270,79 @@ export async function executeFixPlanTransactional(
           action,
           status: "failed",
           detail: `修改丝印异常: ${err instanceof Error ? err.message : String(err)}`,
+        });
+      }
+      continue;
+    }
+
+    if (action.kind === "move_component") {
+      if (!adapter.modifyComponent) {
+        results.push({
+          action,
+          status: "failed",
+          detail: `当前宿主未实现器件坐标写入接口 modifyComponent`,
+        });
+        continue;
+      }
+      try {
+        const targetOpts: ComponentModifyPayload = {
+          x: action.afterX,
+          y: action.afterY,
+          ...(action.afterRotation !== undefined ? { rotation: action.afterRotation } : {}),
+        };
+        const readBack = await adapter.modifyComponent(action.primitiveId, targetOpts);
+        const xMatch =
+          readBack?.x !== undefined && Math.abs(readBack.x - action.afterX) < 1e-1;
+        const yMatch =
+          readBack?.y !== undefined && Math.abs(readBack.y - action.afterY) < 1e-1;
+
+        if (!readBack || !xMatch || !yMatch) {
+          results.push({
+            action,
+            status: "failed",
+            detail: `移动器件 ${action.designator} 后回读坐标不匹配（期望 (${action.afterX}, ${action.afterY})）`,
+            readBack: (readBack ?? undefined) as Record<string, unknown> | undefined,
+          });
+          continue;
+        }
+
+        const afterDrc = await adapter.runDrc();
+        const delta = diffDrcViolations(committedViolations, afterDrc.violations ?? []);
+        if (!delta.safeToCommit) {
+          const reverted = await adapter.modifyComponent(action.primitiveId, {
+            x: action.beforeX,
+            y: action.beforeY,
+            ...(action.beforeRotation !== undefined ? { rotation: action.beforeRotation } : {}),
+          });
+          const revertedExact =
+            reverted !== null &&
+            reverted.x !== undefined &&
+            reverted.y !== undefined &&
+            Math.abs(reverted.x - action.beforeX) < 1e-1 &&
+            Math.abs(reverted.y - action.beforeY) < 1e-1;
+
+          results.push({
+            action,
+            status: "rolled_back",
+            detail: `贴靠器件 ${action.designator} 触发 ${delta.introduced.length} 条新增 DRC 违例，已自动回滚至 (${action.beforeX}, ${action.beforeY})`,
+            readBack: (reverted ?? undefined) as Record<string, unknown> | undefined,
+            introducedViolations: delta.introduced,
+            revertedExact,
+          });
+        } else {
+          committedViolations = afterDrc.violations ?? [];
+          results.push({
+            action,
+            status: "applied",
+            detail: `器件 ${action.designator} 已自动贴靠至 ${action.targetAnchorLabel} 旁 (${readBack.x}, ${readBack.y}) mil（间距 ${action.distanceAfterMil} mil，DRC 零新增违例）`,
+            readBack: readBack as unknown as Record<string, unknown>,
+          });
+        }
+      } catch (err) {
+        results.push({
+          action,
+          status: "failed",
+          detail: `移动器件异常: ${err instanceof Error ? err.message : String(err)}`,
         });
       }
     }

@@ -14,6 +14,7 @@ import { analyzeDfmAndRules } from "./analyzers/dfm-audit.js";
 import { analyzeDifferentialPairs } from "./analyzers/diff-pair.js";
 import { analyzePowerAndProcess } from "./analyzers/power-width.js";
 import { analyzeTopology } from "./analyzers/topology.js";
+import { analyzeFunctionalModules } from "./fixers/layout-assistant.js";
 import { getProcessProfile, listProcessProfiles } from "./knowledge/default-db.js";
 
 const DEFAULT_PROFILE_ID = "jlc-2layer-free-1oz";
@@ -52,6 +53,7 @@ export function runBoardAudit(
   const diffRes = analyzeDifferentialPairs(snapshot, profile);
   const dfmFindings = analyzeDfmAndRules(snapshot, profile, options);
   const layoutRes = analyzeComponentLayoutAndCircuit(snapshot, options);
+  const moduleClusters = analyzeFunctionalModules(snapshot);
 
   const ignoreNets = new Set(
     (options.ignoreNets ?? []).map((n) => n.trim().toLowerCase()).filter(Boolean),
@@ -148,6 +150,7 @@ export function runBoardAudit(
     powerMetrics: powerRes.powerMetrics,
     diffPairMetrics: diffRes.diffPairMetrics,
     decouplingInsights: layoutRes.decouplingInsights,
+    moduleClusters,
     findings,
   };
 }

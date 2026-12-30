@@ -136,6 +136,9 @@ test("parseCliArgs handles fix command flags and guards --apply with --snapshot"
   assert.equal(liveApply.level, "safe");
   assert.equal(liveApply.apply, true);
 
+  const layoutFix = parseCliArgs(["fix", "--level", "layout", "--snapshot", "board.json"]);
+  assert.equal(layoutFix.level, "layout");
+
   assert.throws(
     () => parseCliArgs(["fix", "--apply", "--snapshot", "board.json"]),
     /--apply.*--snapshot/,

@@ -1,5 +1,6 @@
 import type {
   BoardMutationAdapter,
+  ComponentModifyPayload,
   SilkscreenModifyPayload,
 } from "../../src/core/fixers/transaction-executor.js";
 import { parsePolygonSourceToPoints } from "../../src/core/geometry/primitives.ts";
@@ -608,6 +609,23 @@ export function createEdaMutationAdapter(eda: EdaHostApi): BoardMutationAdapter 
         y: refreshed.getState_Y(),
         lineWidth: refreshed.getState_LineWidth(),
         fontSize: refreshed.getState_FontSize(),
+        rotation: refreshed.getState_Rotation(),
+      };
+    },
+    async modifyComponent(
+      primitiveId: string,
+      options: ComponentModifyPayload,
+    ): Promise<ComponentModifyPayload | null> {
+      if (!eda.pcb_PrimitiveComponent?.modify) return null;
+      await eda.pcb_PrimitiveComponent.modify(primitiveId, options);
+      const refreshed = eda.pcb_PrimitiveComponent.get
+        ? await eda.pcb_PrimitiveComponent.get(primitiveId)
+        : undefined;
+      if (!refreshed) return null;
+      return {
+        x: refreshed.getState_X(),
+        y: refreshed.getState_Y(),
+        rotation: refreshed.getState_Rotation?.() ?? options.rotation,
       };
     },
   };
@@ -668,7 +686,9 @@ export async function undoAppliedBatchInEda(
     .filter(
       (r) =>
         r.status === "applied" &&
-        (r.action.kind === "widen_line" || r.action.kind === "move_silkscreen"),
+        (r.action.kind === "widen_line" ||
+          r.action.kind === "move_silkscreen" ||
+          r.action.kind === "move_component"),
     )
     .reverse();
 
@@ -694,6 +714,7 @@ export async function undoAppliedBatchInEda(
           y: action.beforeY,
           ...(action.beforeLineWidth !== undefined ? { lineWidth: action.beforeLineWidth } : {}),
           ...(action.beforeFontSize !== undefined ? { fontSize: action.beforeFontSize } : {}),
+          ...(action.beforeRotation !== undefined ? { rotation: action.beforeRotation } : {}),
         };
         const back = await adapter.modifySilkscreen(action.primitiveId, payload);
         const ok =
@@ -708,6 +729,25 @@ export async function undoAppliedBatchInEda(
         } else {
           failedCount += 1;
           details.push(`撤销丝印 "${action.text}" 校验不一致`);
+        }
+      } else if (action.kind === "move_component") {
+        const back = adapter.modifyComponent
+          ? await adapter.modifyComponent(action.primitiveId, {
+              x: action.beforeX,
+              y: action.beforeY,
+              ...(action.beforeRotation !== undefined ? { rotation: action.beforeRotation } : {}),
+            })
+          : null;
+        const ok =
+          back !== null &&
+          Math.abs(back.x - action.beforeX) <= 1e-1 &&
+          Math.abs(back.y - action.beforeY) <= 1e-1;
+        if (ok) {
+          revertedCount += 1;
+          details.push(`已撤销器件 ${action.designator} 至 (${back.x}, ${back.y}) mil`);
+        } else {
+          failedCount += 1;
+          details.push(`撤销器件 ${action.designator} 校验不一致`);
         }
       }
     } catch (err) {
