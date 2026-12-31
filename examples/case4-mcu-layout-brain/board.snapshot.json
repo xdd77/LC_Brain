@@ -101,10 +101,10 @@
   "pads": [
     { "primitiveId": "p_usb_vbus", "net": "+5V", "layer": 1, "padNumber": "A4", "x": 110, "y": -260, "width": 24, "height": 40 },
     { "primitiveId": "p_usb_gnd", "net": "GND", "layer": 1, "padNumber": "A1", "x": 110, "y": -380, "width": 24, "height": 40 },
-    { "primitiveId": "p_usb_dp", "net": "USB_DP", "layer": 1, "padNumber": "A6", "x": 135, "y": -305, "width": 16, "height": 30 },
-    { "primitiveId": "p_usb_dm", "net": "USB_DM", "layer": 1, "padNumber": "A7", "x": 135, "y": -335, "width": 16, "height": 30 },
-    { "primitiveId": "p_usb_cc1", "net": "CC1", "layer": 1, "padNumber": "A5", "x": 135, "y": -365, "width": 16, "height": 30 },
-    { "primitiveId": "p_usb_cc2", "net": "CC2", "layer": 1, "padNumber": "B5", "x": 135, "y": -395, "width": 16, "height": 30 },
+    { "primitiveId": "p_usb_dp", "net": "USB_DP", "layer": 1, "padNumber": "A6", "x": 135, "y": -305, "width": 30, "height": 18 },
+    { "primitiveId": "p_usb_dm", "net": "USB_DM", "layer": 1, "padNumber": "A7", "x": 135, "y": -335, "width": 30, "height": 18 },
+    { "primitiveId": "p_usb_cc1", "net": "CC1", "layer": 1, "padNumber": "A5", "x": 135, "y": -365, "width": 30, "height": 18 },
+    { "primitiveId": "p_usb_cc2", "net": "CC2", "layer": 1, "padNumber": "B5", "x": 135, "y": -395, "width": 30, "height": 18 },
 
     { "primitiveId": "p_r1_1", "net": "CC1", "layer": 1, "padNumber": "1", "x": 205, "y": -440, "width": 24, "height": 24 },
     { "primitiveId": "p_r1_2", "net": "GND", "layer": 1, "padNumber": "2", "x": 235, "y": -440, "width": 24, "height": 24 },
@@ -119,8 +119,8 @@
     { "primitiveId": "p_u1_sda", "net": "I2C_SDA", "layer": 1, "padNumber": "43", "x": 590, "y": -340, "width": 36, "height": 20 },
     { "primitiveId": "p_u1_pa5", "net": "LED_DRV", "layer": 1, "padNumber": "15", "x": 590, "y": -380, "width": 36, "height": 20 },
 
-    { "primitiveId": "p_c1_vdd", "net": "+3V3", "layer": 1, "padNumber": "1", "x": 995, "y": -110, "width": 26, "height": 26 },
-    { "primitiveId": "p_c1_gnd", "net": "GND", "layer": 1, "padNumber": "2", "x": 1025, "y": -110, "width": 26, "height": 26 },
+    { "primitiveId": "p_c1_vdd", "net": "+3V3", "layer": 1, "padNumber": "1", "x": 995, "y": -110, "width": 20, "height": 24 },
+    { "primitiveId": "p_c1_gnd", "net": "GND", "layer": 1, "padNumber": "2", "x": 1025, "y": -110, "width": 20, "height": 24 },
 
     { "primitiveId": "p_esd_dp", "net": "USB_DP", "layer": 1, "padNumber": "1", "x": 815, "y": -305, "width": 22, "height": 22 },
     { "primitiveId": "p_esd_dm", "net": "USB_DM", "layer": 1, "padNumber": "3", "x": 815, "y": -335, "width": 22, "height": 22 },

@@ -684,3 +684,34 @@ test("component-layout brain detects distant decoupling cap, under-crystal trace
   assert.equal(report.decouplingInsights?.[0].capDesignator, "C1");
   assert.equal(report.decouplingInsights?.[0].status, "far");
 });
+
+test("DFM analyzer detects solder-bridge pad spacing, via-in-SMD-pad (exempting large QFN thermal pads), and micro-drill aspect ratio", () => {
+  const profile2L = getProcessProfile("jlc-2layer-free-1oz")!;
+  const snap: BoardSnapshot = {
+    capturedAt: "2026-12-31T00:00:00Z",
+    editorVersion: "4.1.128",
+    documentUuid: "dfm_v09",
+    lines: [],
+    pads: [
+      { primitiveId: "p_a", net: "NET_A", layer: 1, padNumber: "1", x: 100, y: 100, width: 20, height: 20 },
+      { primitiveId: "p_b", net: "NET_B", layer: 1, padNumber: "2", x: 122, y: 100, width: 20, height: 20 }, // 2 mil gap < 5 mil
+      { primitiveId: "p_smd", net: "SIG_S", layer: 1, padNumber: "3", x: 300, y: 100, width: 30, height: 30 },
+      { primitiveId: "p_qfn_ep", net: "GND", layer: 1, padNumber: "EP", x: 600, y: 100, width: 120, height: 120 },
+    ],
+    vias: [
+      { primitiveId: "v_in_smd", net: "SIG_S", x: 300, y: 100, holeDiameter: 12, diameter: 20, primitiveLock: false },
+      { primitiveId: "v_in_ep", net: "GND", x: 600, y: 100, holeDiameter: 12, diameter: 20, primitiveLock: false },
+      { primitiveId: "v_micro", net: "SIG_M", x: 800, y: 100, holeDiameter: 6, diameter: 14, primitiveLock: false },
+    ],
+    strings: [],
+    netRules: [],
+    differentialPairs: [],
+  };
+
+  const findings = analyzeDfmAndRules(snap, profile2L);
+  assert.ok(findings.some((f) => f.id.startsWith("DFM-BRIDGE-") && f.primitiveId === "p_a" && f.secondaryPrimitiveId === "p_b"));
+  const vip = findings.filter((f) => f.id.startsWith("DFM-VIP-"));
+  assert.equal(vip.length, 1);
+  assert.equal(vip[0].primitiveId, "v_in_smd");
+  assert.ok(findings.some((f) => f.id.startsWith("DFM-ASPECT-") && f.primitiveId === "v_micro"));
+});

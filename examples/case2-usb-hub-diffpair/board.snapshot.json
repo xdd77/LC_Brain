@@ -82,14 +82,14 @@
   "pads": [
     { "primitiveId": "c2_p5v_1", "net": "+5V", "layer": 1, "x": 100, "y": -100, "width": 40, "height": 40 },
     { "primitiveId": "c2_p5v_2", "net": "+5V", "layer": 1, "x": 600, "y": -100, "width": 40, "height": 40 },
-    { "primitiveId": "c2_pdp1_1", "net": "DP1", "layer": 1, "x": 200, "y": -300, "width": 20, "height": 20 },
-    { "primitiveId": "c2_pdp1_2", "net": "DP1", "layer": 1, "x": 500, "y": -300, "width": 20, "height": 20 },
-    { "primitiveId": "c2_pdm1_1", "net": "DM1", "layer": 1, "x": 200, "y": -316, "width": 20, "height": 20 },
-    { "primitiveId": "c2_pdm1_2", "net": "DM1", "layer": 1, "x": 505, "y": -316, "width": 20, "height": 20 },
-    { "primitiveId": "c2_pdp2_1", "net": "DP2", "layer": 1, "x": 200, "y": -500, "width": 20, "height": 20 },
-    { "primitiveId": "c2_pdp2_2", "net": "DP2", "layer": 1, "x": 600, "y": -500, "width": 20, "height": 20 },
-    { "primitiveId": "c2_pdm2_1", "net": "DM2", "layer": 1, "x": 200, "y": -516, "width": 20, "height": 20 },
-    { "primitiveId": "c2_pdm2_2", "net": "DM2", "layer": 1, "x": 510, "y": -516, "width": 20, "height": 20 }
+    { "primitiveId": "c2_pdp1_1", "net": "DP1", "layer": 1, "x": 200, "y": -300, "width": 12, "height": 10 },
+    { "primitiveId": "c2_pdp1_2", "net": "DP1", "layer": 1, "x": 500, "y": -300, "width": 12, "height": 10 },
+    { "primitiveId": "c2_pdm1_1", "net": "DM1", "layer": 1, "x": 200, "y": -316, "width": 12, "height": 10 },
+    { "primitiveId": "c2_pdm1_2", "net": "DM1", "layer": 1, "x": 505, "y": -316, "width": 12, "height": 10 },
+    { "primitiveId": "c2_pdp2_1", "net": "DP2", "layer": 1, "x": 200, "y": -500, "width": 12, "height": 10 },
+    { "primitiveId": "c2_pdp2_2", "net": "DP2", "layer": 1, "x": 600, "y": -500, "width": 12, "height": 10 },
+    { "primitiveId": "c2_pdm2_1", "net": "DM2", "layer": 1, "x": 200, "y": -516, "width": 12, "height": 10 },
+    { "primitiveId": "c2_pdm2_2", "net": "DM2", "layer": 1, "x": 510, "y": -516, "width": 12, "height": 10 }
   ],
   "strings": [],
   "netRules": [

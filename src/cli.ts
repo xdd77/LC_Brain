@@ -79,7 +79,7 @@ export interface ParsedCliCommand {
   force?: boolean;
 }
 
-const HELP_TEXT = `LC-Brain v0.8.0 — Rule-as-Code PCB & Schematic checker and safe fixer for JLCEDA Pro
+const HELP_TEXT = `LC-Brain v0.9.0 — Rule-as-Code PCB & Schematic checker and safe fixer for JLCEDA Pro
 
 Usage:
   lc-brain <command> [options]

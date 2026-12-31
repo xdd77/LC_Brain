@@ -378,3 +378,30 @@ test("renderSchematicMapSvg renders Case 5 component blocks and fault links", ()
   assert.match(svg, /UART1_TX/);
   assert.match(svg, /radar-ring/);
 });
+
+test("renderPcbMinimapSvg honors interactive layer visibility toggles", () => {
+  const case4 = JSON.parse(
+    readFileSync(
+      new URL("../examples/case4-mcu-layout-brain/board.snapshot.json", import.meta.url),
+      "utf-8",
+    ),
+  );
+  const audit = runBoardAudit(case4);
+  const svgAll = renderPcbMinimapSvg({
+    snapshot: case4,
+    audit,
+    layers: { top: true, bottom: true, pads: true, silk: true, clusters: true },
+  });
+  assert.match(svgAll, /cluster-halo/);
+  assert.match(svgAll, /c4_s_r1/);
+  assert.match(svgAll, /c4_l_dp_1/);
+
+  const svgHidden = renderPcbMinimapSvg({
+    snapshot: case4,
+    audit,
+    layers: { top: false, bottom: false, pads: false, silk: false, clusters: false },
+  });
+  assert.equal(svgHidden.includes("cluster-halo"), false);
+  assert.equal(svgHidden.includes("c4_s_r1"), false);
+  assert.equal(svgHidden.includes("c4_l_dp_1"), false);
+});

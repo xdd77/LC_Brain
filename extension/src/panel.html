@@ -350,6 +350,98 @@
       font-size: 10px;
       color: var(--muted);
     }
+    .score-delta {
+      display: inline-block;
+      margin-left: 4px;
+      padding: 0 5px;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.2);
+      border: 1px solid rgba(16, 185, 129, 0.5);
+      color: #6ee7b7;
+      font-family: var(--mono);
+      font-size: 10px;
+      font-weight: 700;
+      animation: toastIn 0.26s var(--ease-out);
+    }
+    .sev-bar {
+      display: flex;
+      height: 3px;
+      width: 100%;
+      background: rgba(148, 163, 184, 0.14);
+      overflow: hidden;
+    }
+    .sev-bar > span {
+      display: block;
+      height: 100%;
+      transition: width 0.45s var(--ease-out);
+    }
+    .layer-toggles {
+      display: flex;
+      gap: 4px;
+      align-items: center;
+      flex-wrap: wrap;
+    }
+    .layer-pill {
+      padding: 1px 6px;
+      font-size: 10px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.65);
+      border: 1px solid rgba(148, 163, 184, 0.2);
+      color: var(--muted);
+    }
+    .layer-pill.active {
+      color: #bae6fd;
+      background: rgba(56, 189, 248, 0.16);
+      border-color: rgba(56, 189, 248, 0.45);
+    }
+    .radar-stage {
+      position: relative;
+      height: 158px;
+      width: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 4px 10px;
+      overflow: hidden;
+      cursor: grab;
+    }
+    .radar-stage.is-panning { cursor: grabbing; }
+    .radar-transform {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      transform-origin: center center;
+      transition: transform 0.14s var(--ease-out);
+    }
+    .radar-stage.is-panning .radar-transform { transition: none; }
+    .radar-zoom-ctrl {
+      position: absolute;
+      right: 8px;
+      bottom: 8px;
+      display: flex;
+      gap: 3px;
+      z-index: 4;
+      background: rgba(11, 17, 32, 0.85);
+      backdrop-filter: blur(8px);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 2px;
+    }
+    .radar-zoom-ctrl button {
+      padding: 1px 6px;
+      font-size: 11px;
+      font-family: var(--mono);
+      border: none;
+      background: transparent;
+      color: var(--text-2);
+    }
+    .radar-zoom-ctrl button:hover:not(:disabled) {
+      background: rgba(56, 189, 248, 0.2);
+      color: #fff;
+      transform: none;
+    }
 
     .kpis {
       display: grid;
@@ -383,7 +475,7 @@
       background: rgba(8, 13, 24, 0.9);
       border-bottom: 1px solid var(--border);
       overflow: hidden;
-      max-height: 185px;
+      max-height: 210px;
       transition: max-height 0.34s var(--ease-out), opacity 0.25s var(--ease-out);
     }
     .radar-drawer.collapsed {
@@ -411,14 +503,6 @@
       height: 7px;
       border-radius: 50%;
       margin-right: 3px;
-    }
-    .radar-stage {
-      height: 148px;
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 4px 10px;
     }
     .pcb-svg {
       width: 100%;
@@ -779,7 +863,7 @@
         <div class="brand">
           <span class="brand-logo"><span class="brand-dot"></span></span>
           <span>LC-Brain 智能体检与修板</span>
-          <span class="version-tag">v0.8.0</span>
+          <span class="version-tag">v0.9.0</span>
         </div>
         <div class="top-actions">
           <button id="btnToggleRadar" class="sm ghost" type="button" title="展开/收起 2D PCB 拓扑雷达视图">🗺️ 2D 视图</button>
@@ -822,7 +906,7 @@
         </div>
         <div class="score-meta">
           <div id="kpiScore" class="score-grade">待体检</div>
-          <div class="score-sub">健康评分</div>
+          <div class="score-sub">健康评分 <span id="scoreDeltaBadge" class="score-delta hidden"></span></div>
         </div>
       </div>
 
@@ -834,18 +918,38 @@
         <div class="kpi block"><div id="kpiSkip" class="kpi-val">-</div><div class="kpi-label">几何拦截</div></div>
       </div>
     </div>
+    <div id="sevBar" class="sev-bar" title="隐患严重度分布（红=严重 · 黄=警告 · 蓝=提示 · 绿=满分）">
+      <span id="sevSegErr" style="width:0%;background:#f43f5e;"></span>
+      <span id="sevSegWarn" style="width:0%;background:#f59e0b;"></span>
+      <span id="sevSegInfo" style="width:0%;background:#38bdf8;"></span>
+      <span id="sevSegOk" style="width:0%;background:#10b981;"></span>
+    </div>
 
     <div id="radarDrawer" class="radar-drawer">
       <div class="radar-bar">
         <div class="radar-legend">
-          <span><i class="leg-dot" style="background:#fb7185"></i>严重瓶颈</span>
-          <span><i class="leg-dot" style="background:#fbbf24"></i>警告/焊盘</span>
-          <span><i class="leg-dot" style="background:#0ea5e9"></i>顶层铜线</span>
-          <span><i class="leg-dot" style="background:#10b981"></i>已自动修复</span>
+          <span><i class="leg-dot" style="background:#fb7185"></i>严重</span>
+          <span><i class="leg-dot" style="background:#fbbf24"></i>警告</span>
+          <span><i class="leg-dot" style="background:#0ea5e9"></i>铜线</span>
+          <span><i class="leg-dot" style="background:#10b981"></i>已修</span>
         </div>
-        <span id="minimapHud" style="font-family:var(--mono);color:#94a3b8;">悬浮或点击图元查看参数</span>
+        <div class="layer-toggles" id="layerToggles">
+          <button type="button" class="layer-pill active" data-layer-toggle="top">顶层</button>
+          <button type="button" class="layer-pill active" data-layer-toggle="bottom">底层</button>
+          <button type="button" class="layer-pill active" data-layer-toggle="pads">焊盘/孔</button>
+          <button type="button" class="layer-pill active" data-layer-toggle="silk">丝印</button>
+          <button type="button" class="layer-pill active" data-layer-toggle="clusters">模块区</button>
+        </div>
+        <span id="minimapHud" style="font-family:var(--mono);color:#94a3b8;">滚轮缩放 · 拖拽平移</span>
       </div>
-      <div id="minimapStage" class="radar-stage"></div>
+      <div id="minimapStage" class="radar-stage">
+        <div id="minimapTransform" class="radar-transform"></div>
+        <div class="radar-zoom-ctrl">
+          <button type="button" id="btnZoomOut" title="缩小">−</button>
+          <button type="button" id="btnZoomReset" title="复位视图">⟲</button>
+          <button type="button" id="btnZoomIn" title="放大">+</button>
+        </div>
+      </div>
     </div>
 
     <div class="tabs" id="tabsBar">

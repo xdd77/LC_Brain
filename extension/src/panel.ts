@@ -44,6 +44,7 @@ import {
 } from "./eda-runtime.js";
 import {
   applyFixActionsToSnapshot,
+  type MinimapLayerVisibility,
   renderPcbMinimapSvg,
   renderSchematicMapSvg,
 } from "./pcb-minimap.js";
@@ -116,6 +117,20 @@ const selectedActionIds = new Set<string>();
 const waivedFindingIds = new Set<string>();
 const highlightedPrimIds = new Set<string>();
 const repairedPrimIds = new Set<string>();
+const layerVisibility: Required<MinimapLayerVisibility> = {
+  top: true,
+  bottom: true,
+  pads: true,
+  silk: true,
+  clusters: true,
+};
+let radarScale = 1;
+let radarPanX = 0;
+let radarPanY = 0;
+let radarDragging = false;
+let radarDragStartX = 0;
+let radarDragStartY = 0;
+let lastScoreDelta: number | null = null;
 
 function byId<T extends Element = HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -240,13 +255,64 @@ function initHeader(): void {
   }
 }
 
+function updateRadarTransform(): void {
+  const el = byId("minimapTransform");
+  el.style.transform = `translate(${radarPanX.toFixed(1)}px, ${radarPanY.toFixed(1)}px) scale(${radarScale.toFixed(2)})`;
+}
+
+function resetRadarView(): void {
+  radarScale = 1;
+  radarPanX = 0;
+  radarPanY = 0;
+  updateRadarTransform();
+}
+
+function updateSevBar(bySeverity: { error: number; warning: number; info: number } | null): void {
+  const eEl = byId("sevSegErr");
+  const wEl = byId("sevSegWarn");
+  const iEl = byId("sevSegInfo");
+  const oEl = byId("sevSegOk");
+  if (!bySeverity) {
+    eEl.style.width = "0%";
+    wEl.style.width = "0%";
+    iEl.style.width = "0%";
+    oEl.style.width = "0%";
+    return;
+  }
+  const total = bySeverity.error + bySeverity.warning + bySeverity.info;
+  if (total === 0) {
+    eEl.style.width = "0%";
+    wEl.style.width = "0%";
+    iEl.style.width = "0%";
+    oEl.style.width = "100%";
+    return;
+  }
+  eEl.style.width = `${((bySeverity.error / total) * 100).toFixed(1)}%`;
+  wEl.style.width = `${((bySeverity.warning / total) * 100).toFixed(1)}%`;
+  iEl.style.width = `${((bySeverity.info / total) * 100).toFixed(1)}%`;
+  oEl.style.width = "0%";
+}
+
+function updateScoreDeltaBadge(): void {
+  const badge = byId("scoreDeltaBadge");
+  if (lastScoreDelta !== null && lastScoreDelta > 0) {
+    badge.textContent = `+${lastScoreDelta} 分`;
+    badge.classList.remove("hidden");
+  } else {
+    badge.textContent = "";
+    badge.classList.add("hidden");
+  }
+}
+
 function updateKpis(): void {
   const scoreCard = byId("kpiScoreCard");
   scoreCard.classList.remove("grade-a", "grade-b", "grade-c", "grade-d");
+  updateScoreDeltaBadge();
   if (currentDocMode === "sch" && currentSchAudit) {
     const { healthScore, healthGrade, totalFindings, bySeverity } = currentSchAudit.summary;
     scoreCard.classList.add(`grade-${healthGrade.toLowerCase()}`);
     animateScoreRing(healthScore, healthGrade);
+    updateSevBar(bySeverity);
     byId("kpiTotal").textContent = String(totalFindings);
     byId("kpiErr").textContent = String(bySeverity.error);
     byId("kpiWarn").textContent = String(bySeverity.warning);
@@ -258,6 +324,7 @@ function updateKpis(): void {
     return;
   }
   if (!currentAudit || !currentPlan) {
+    updateSevBar(null);
     byId("kpiScoreNum").textContent = "-";
     byId("kpiScore").textContent = "待体检";
     byId("kpiTotal").textContent = "-";
@@ -269,9 +336,10 @@ function updateKpis(): void {
     byId("badgeFixes").textContent = "0";
     return;
   }
-  const { healthScore, healthGrade } = currentAudit.summary;
+  const { healthScore, healthGrade, bySeverity } = currentAudit.summary;
   scoreCard.classList.add(`grade-${healthGrade.toLowerCase()}`);
   animateScoreRing(healthScore, healthGrade);
+  updateSevBar(bySeverity);
 
   byId("kpiTotal").textContent = String(currentAudit.summary.totalFindings);
   byId("kpiErr").textContent = String(currentAudit.summary.bySeverity.error);
@@ -284,25 +352,31 @@ function updateKpis(): void {
 }
 
 function renderMinimap(): void {
-  const stage = byId("minimapStage");
+  const wrap = byId("minimapTransform");
+  const toggles = byId("layerToggles");
   if (currentDocMode === "sch" && currentSchSnapshot) {
-    stage.innerHTML = renderSchematicMapSvg({
+    toggles.classList.add("hidden");
+    wrap.innerHTML = renderSchematicMapSvg({
       snapshot: currentSchSnapshot,
       audit: currentSchAudit,
       highlightedIds: highlightedPrimIds,
     });
+    updateRadarTransform();
     return;
   }
+  toggles.classList.remove("hidden");
   if (!currentSnapshot) {
-    stage.innerHTML = `<div style="color:var(--muted);font-size:11.5px;">载入 PCB / 原理图或示例沙盒后显示 2D 矢量拓扑雷达</div>`;
+    wrap.innerHTML = `<div style="color:var(--muted);font-size:11.5px;">载入 PCB / 原理图或示例沙盒后显示 2D 矢量拓扑雷达</div>`;
     return;
   }
-  stage.innerHTML = renderPcbMinimapSvg({
+  wrap.innerHTML = renderPcbMinimapSvg({
     snapshot: currentSnapshot,
     audit: currentAudit,
     highlightedIds: highlightedPrimIds,
     repairedIds: repairedPrimIds,
+    layers: layerVisibility,
   });
+  updateRadarTransform();
 }
 
 function renderFindings(): void {
@@ -699,6 +773,8 @@ function applySnapshotAnalysis(
   if (!options.preserveUndo) {
     sandboxUndoSnapshot = null;
     repairedPrimIds.clear();
+    lastScoreDelta = null;
+    resetRadarView();
   }
   currentDocMode = "pcb";
   currentSchSnapshot = null;
@@ -741,9 +817,11 @@ function applySchematicAnalysis(
   currentPlan = null;
   lastFixReport = null;
   sandboxUndoSnapshot = null;
+  lastScoreDelta = null;
   highlightedPrimIds.clear();
   repairedPrimIds.clear();
   waivedFindingIds.clear();
+  resetRadarView();
   isDemoData = demoMode;
   byId("execLog").classList.add("hidden");
   byId("boardMeta").textContent = `[原理图] ${snapshot.projectName ?? snapshot.documentUuid} · ${currentSchAudit.summary.componentCount} 器件 / ${currentSchAudit.summary.netCount} 网络`;
@@ -831,6 +909,8 @@ async function handleApplySelectedFixes(): Promise<void> {
     applySnapshotAnalysis(nextSnapshot, true, { preserveUndo: true });
     lastFixReport = sandboxReport;
     const scoreAfter = currentAudit?.summary.healthScore ?? scoreBefore;
+    lastScoreDelta = scoreAfter > scoreBefore ? scoreAfter - scoreBefore : null;
+    updateScoreDeltaBadge();
     logBox.textContent = `✨ [沙盒实时修板完成] 已应用 ${pickedActions.length} 项修复！健康评分 ${scoreBefore} → ${scoreAfter} 分（上方 2D 雷达图中绿色发光处即为自动加粗/避障挪移后的图元；点击「↩️ 一键撤销」可瞬时还原）。`;
     renderFixTab();
     renderReport();
@@ -869,8 +949,12 @@ async function handleApplySelectedFixes(): Promise<void> {
     }
 
     // Re-extract live board so 2D minimap & health score immediately reflect real canvas changes!
+    const scoreBefore = currentAudit?.summary.healthScore ?? 0;
     const refreshedSnap = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
     applySnapshotAnalysis(refreshedSnap, false, { preserveUndo: true });
+    const scoreAfter = currentAudit?.summary.healthScore ?? scoreBefore;
+    lastScoreDelta = scoreAfter > scoreBefore ? scoreAfter - scoreBefore : null;
+    updateScoreDeltaBadge();
     lastFixReport = report;
     logBox.classList.remove("hidden");
     logBox.textContent = `✅ 实机事务执行完成：应用 ${report.summary.applied} 项 · 自动回滚 ${report.summary.rolledBack} 项 · 失败 ${report.summary.failed} 项 · DRC ${report.drcBeforeCount} → ${report.drcAfterCount}`;
@@ -890,6 +974,7 @@ async function handleUndoLastBatch(): Promise<void> {
   if ((!host || isDemoData) && sandboxUndoSnapshot) {
     const prev = sandboxUndoSnapshot;
     sandboxUndoSnapshot = null;
+    lastScoreDelta = null;
     repairedPrimIds.clear();
     highlightedPrimIds.clear();
     applySnapshotAnalysis(prev, true, { preserveUndo: false });
@@ -1139,8 +1224,58 @@ function bindEvents(): void {
     renderFindings();
   });
 
-  // Minimap hover & click interactivity
+  // Layer toggles & pan/zoom controls on 2D Radar
+  byId("layerToggles").addEventListener("click", (ev) => {
+    const btn = (ev.target as HTMLElement).closest<HTMLButtonElement>("[data-layer-toggle]");
+    if (!btn?.dataset.layerToggle) return;
+    const key = btn.dataset.layerToggle as keyof Required<MinimapLayerVisibility>;
+    layerVisibility[key] = !layerVisibility[key];
+    btn.classList.toggle("active", layerVisibility[key]);
+    renderMinimap();
+  });
+
+  byId("btnZoomIn").addEventListener("click", () => {
+    radarScale = Math.min(4.5, radarScale * 1.25);
+    updateRadarTransform();
+  });
+  byId("btnZoomOut").addEventListener("click", () => {
+    radarScale = Math.max(0.6, radarScale / 1.25);
+    updateRadarTransform();
+  });
+  byId("btnZoomReset").addEventListener("click", () => {
+    resetRadarView();
+  });
+
+  // Minimap hover, click, wheel-zoom & drag-pan interactivity
   const stage = byId("minimapStage");
+  stage.addEventListener(
+    "wheel",
+    (ev) => {
+      ev.preventDefault();
+      const factor = ev.deltaY < 0 ? 1.15 : 1 / 1.15;
+      radarScale = Math.max(0.6, Math.min(4.5, radarScale * factor));
+      updateRadarTransform();
+    },
+    { passive: false },
+  );
+  stage.addEventListener("mousedown", (ev) => {
+    if ((ev.target as Element).closest(".radar-zoom-ctrl")) return;
+    radarDragging = true;
+    radarDragStartX = ev.clientX - radarPanX;
+    radarDragStartY = ev.clientY - radarPanY;
+    stage.classList.add("is-panning");
+  });
+  window.addEventListener("mousemove", (ev) => {
+    if (!radarDragging) return;
+    radarPanX = ev.clientX - radarDragStartX;
+    radarPanY = ev.clientY - radarDragStartY;
+    updateRadarTransform();
+  });
+  window.addEventListener("mouseup", () => {
+    if (!radarDragging) return;
+    radarDragging = false;
+    stage.classList.remove("is-panning");
+  });
   stage.addEventListener("mouseover", (ev) => {
     const target = (ev.target as Element).closest("[data-prim-info]");
     if (target) {
@@ -1149,6 +1284,7 @@ function bindEvents(): void {
     }
   });
   stage.addEventListener("click", (ev) => {
+    if ((ev.target as Element).closest(".radar-zoom-ctrl")) return;
     const target = (ev.target as Element).closest("[data-prim-id]");
     const id = target?.getAttribute("data-prim-id");
     if (id) {

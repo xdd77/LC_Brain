@@ -14,11 +14,20 @@ import type {
   SchematicSnapshot,
 } from "../../src/types/pcb.js";
 
+export interface MinimapLayerVisibility {
+  top?: boolean;
+  bottom?: boolean;
+  pads?: boolean;
+  silk?: boolean;
+  clusters?: boolean;
+}
+
 export interface MinimapRenderOptions {
   snapshot: BoardSnapshot;
   audit?: AuditReport | null;
   highlightedIds?: Set<string>;
   repairedIds?: Set<string>;
+  layers?: MinimapLayerVisibility;
 }
 
 function esc(text: string): string {
@@ -154,6 +163,11 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
   const { snapshot, audit } = options;
   const highlighted = options.highlightedIds ?? new Set<string>();
   const repaired = options.repairedIds ?? new Set<string>();
+  const showTop = options.layers?.top ?? true;
+  const showBottom = options.layers?.bottom ?? true;
+  const showPads = options.layers?.pads ?? true;
+  const showSilk = options.layers?.silk ?? true;
+  const showClusters = options.layers?.clusters ?? true;
 
   let minX = Number.POSITIVE_INFINITY;
   let minY = Number.POSITIVE_INFINITY;
@@ -267,19 +281,21 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
   }
 
   // Functional Module Cluster soft zone halos
-  const clusterPalette: Record<string, string> = {
-    mcu_core: "rgba(56,189,248,0.18)",
-    interface_protection: "rgba(245,158,11,0.16)",
-    power_regulation: "rgba(16,185,129,0.16)",
-    peripheral: "rgba(168,85,247,0.15)",
-  };
-  for (const mc of audit?.moduleClusters ?? []) {
-    if (mc.componentIds.length < 2) continue;
-    const r = Math.max(strokeUnit * 18, mc.spanMil * 0.42);
-    const strokeCol = clusterPalette[mc.kind] ?? "rgba(148,163,184,0.14)";
-    parts.push(
-      `<circle cx="${mc.centroid.x.toFixed(1)}" cy="${(-mc.centroid.y).toFixed(1)}" r="${r.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="${(strokeUnit * 0.85).toFixed(2)}" stroke-dasharray="${(strokeUnit * 2.5).toFixed(1)} ${(strokeUnit * 2).toFixed(1)}" pointer-events="none" />`,
-    );
+  if (showClusters) {
+    const clusterPalette: Record<string, string> = {
+      mcu_core: "rgba(56,189,248,0.18)",
+      interface_protection: "rgba(245,158,11,0.16)",
+      power_regulation: "rgba(16,185,129,0.16)",
+      peripheral: "rgba(168,85,247,0.15)",
+    };
+    for (const mc of audit?.moduleClusters ?? []) {
+      if (mc.componentIds.length < 2) continue;
+      const r = Math.max(strokeUnit * 18, mc.spanMil * 0.42);
+      const strokeCol = clusterPalette[mc.kind] ?? "rgba(148,163,184,0.14)";
+      parts.push(
+        `<circle class="cluster-halo" cx="${mc.centroid.x.toFixed(1)}" cy="${(-mc.centroid.y).toFixed(1)}" r="${r.toFixed(1)}" fill="none" stroke="${strokeCol}" stroke-width="${(strokeUnit * 0.85).toFixed(2)}" stroke-dasharray="${(strokeUnit * 2.5).toFixed(1)} ${(strokeUnit * 2).toFixed(1)}" pointer-events="none" />`,
+      );
+    }
   }
 
   // Component courtyards & designator labels
@@ -335,7 +351,11 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
 
   // Copper lines (bottom & inner first, then top)
   const orderedLines = [...snapshot.lines]
-    .filter((l) => isCopperLayer(l.layer))
+    .filter((l) => {
+      if (!isCopperLayer(l.layer)) return false;
+      if (l.layer === 1) return showTop;
+      return showBottom;
+    })
     .sort((a, b) => (a.layer === 1 ? 1 : 0) - (b.layer === 1 ? 1 : 0));
 
   for (const l of orderedLines) {
@@ -360,6 +380,8 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
   // Copper arcs
   for (const a of snapshot.arcs ?? []) {
     if (!isCopperLayer(a.layer)) continue;
+    if (a.layer === 1 && !showTop) continue;
+    if (a.layer !== 1 && !showBottom) continue;
     const pts = sampleArcPolyline(a, 8)
       .map((pt) => `${pt.x.toFixed(1)},${(-pt.y).toFixed(1)}`)
       .join(" ");
@@ -379,62 +401,66 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
   }
 
   // Pads
-  for (const p of snapshot.pads) {
-    const b = padBoundingBox(p);
-    const w = Math.max(8, b.maxX - b.minX);
-    const h = Math.max(8, b.maxY - b.minY);
-    const x = p.x - w / 2;
-    const y = -p.y - h / 2;
-    const isHi = highlighted.has(p.primitiveId);
-    const fill = isHi
-      ? "#38bdf8"
-      : p.layer === 12
-        ? "#eab308"
-        : p.layer === 1
-          ? "#f59e0b"
-          : "#818cf8";
-    const info = `焊盘 ${p.padNumber ?? p.primitiveId} (${p.primitiveId}) · 网络 ${p.net || "-"} · (${p.x}, ${p.y}) mil`;
-    parts.push(
-      `<rect class="pcb-prim ${isHi ? "is-hi" : ""}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${Math.min(w, h, 8).toFixed(1)}" fill="${fill}" fill-opacity="${isHi ? "0.98" : "0.86"}" stroke="${isHi ? "#fff" : "rgba(15,23,42,0.8)"}" stroke-width="${(strokeUnit * 0.6).toFixed(2)}" ${isHi ? 'filter="url(#neonGlow)"' : ""} data-prim-id="${esc(p.primitiveId)}" data-prim-info="${esc(info)}" />`,
-    );
-  }
+  if (showPads) {
+    for (const p of snapshot.pads) {
+      const b = padBoundingBox(p);
+      const w = Math.max(8, b.maxX - b.minX);
+      const h = Math.max(8, b.maxY - b.minY);
+      const x = p.x - w / 2;
+      const y = -p.y - h / 2;
+      const isHi = highlighted.has(p.primitiveId);
+      const fill = isHi
+        ? "#38bdf8"
+        : p.layer === 12
+          ? "#eab308"
+          : p.layer === 1
+            ? "#f59e0b"
+            : "#818cf8";
+      const info = `焊盘 ${p.padNumber ?? p.primitiveId} (${p.primitiveId}) · 网络 ${p.net || "-"} · (${p.x}, ${p.y}) mil`;
+      parts.push(
+        `<rect class="pcb-prim ${isHi ? "is-hi" : ""}" x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${w.toFixed(1)}" height="${h.toFixed(1)}" rx="${Math.min(w, h, 8).toFixed(1)}" fill="${fill}" fill-opacity="${isHi ? "0.98" : "0.86"}" stroke="${isHi ? "#fff" : "rgba(15,23,42,0.8)"}" stroke-width="${(strokeUnit * 0.6).toFixed(2)}" ${isHi ? 'filter="url(#neonGlow)"' : ""} data-prim-id="${esc(p.primitiveId)}" data-prim-info="${esc(info)}" />`,
+      );
+    }
 
-  // Vias
-  for (const v of snapshot.vias ?? []) {
-    const rOuter = Math.max(v.diameter / 2, strokeUnit * 2.1);
-    const rHole = Math.max(v.holeDiameter / 2, rOuter * 0.45);
-    const isHi = highlighted.has(v.primitiveId);
-    const isErr = errorPrimIds.has(v.primitiveId);
-    const ringColor = isHi ? "#38bdf8" : isErr ? "#fb7185" : "#fbbf24";
-    const info = `过孔 ${v.primitiveId} · 网络 ${v.net || "-"} · 孔径/外径 ${v.holeDiameter}/${v.diameter} mil`;
-    parts.push(
-      `<g class="pcb-prim ${isHi ? "is-hi" : ""}" data-prim-id="${esc(v.primitiveId)}" data-prim-info="${esc(info)}">
-        <circle cx="${v.x.toFixed(1)}" cy="${(-v.y).toFixed(1)}" r="${rOuter.toFixed(1)}" fill="${ringColor}" ${isHi || isErr ? 'filter="url(#neonGlow)"' : ""} />
-        <circle cx="${v.x.toFixed(1)}" cy="${(-v.y).toFixed(1)}" r="${rHole.toFixed(1)}" fill="#090d16" />
-      </g>`,
-    );
+    // Vias
+    for (const v of snapshot.vias ?? []) {
+      const rOuter = Math.max(v.diameter / 2, strokeUnit * 2.1);
+      const rHole = Math.max(v.holeDiameter / 2, rOuter * 0.45);
+      const isHi = highlighted.has(v.primitiveId);
+      const isErr = errorPrimIds.has(v.primitiveId);
+      const ringColor = isHi ? "#38bdf8" : isErr ? "#fb7185" : "#fbbf24";
+      const info = `过孔 ${v.primitiveId} · 网络 ${v.net || "-"} · 孔径/外径 ${v.holeDiameter}/${v.diameter} mil`;
+      parts.push(
+        `<g class="pcb-prim ${isHi ? "is-hi" : ""}" data-prim-id="${esc(v.primitiveId)}" data-prim-info="${esc(info)}">
+          <circle cx="${v.x.toFixed(1)}" cy="${(-v.y).toFixed(1)}" r="${rOuter.toFixed(1)}" fill="${ringColor}" ${isHi || isErr ? 'filter="url(#neonGlow)"' : ""} />
+          <circle cx="${v.x.toFixed(1)}" cy="${(-v.y).toFixed(1)}" r="${rHole.toFixed(1)}" fill="#090d16" />
+        </g>`,
+      );
+    }
   }
 
   // Silkscreen labels
-  for (const s of snapshot.strings) {
-    if (!isSilkscreenLayer(s.layer)) continue;
-    const b = estimateStringBoundingBox(s);
-    const bw = Math.max(12, b.maxX - b.minX);
-    const bh = Math.max(10, b.maxY - b.minY);
-    const sx = b.minX;
-    const sy = -b.maxY;
-    const isHi = highlighted.has(s.primitiveId);
-    const isRep = repaired.has(s.primitiveId);
-    const isWarn = warnPrimIds.has(s.primitiveId) || errorPrimIds.has(s.primitiveId);
-    const color = isRep ? "#34d399" : isHi ? "#38bdf8" : isWarn ? "#fcd34d" : "#e2e8f0";
-    const fontSz = Math.max(strokeUnit * 3.8, Math.min(bh * 0.85, vbH * 0.11));
-    const info = `丝印 "${s.text}" (${s.primitiveId}) · (${s.x}, ${s.y}) mil`;
-    parts.push(
-      `<g class="pcb-prim ${isHi ? "is-hi" : ""} ${isRep ? "is-repaired" : ""}" data-prim-id="${esc(s.primitiveId)}" data-prim-info="${esc(info)}">
-        <rect x="${sx.toFixed(1)}" y="${sy.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${(strokeUnit * 0.9).toFixed(1)}" fill="rgba(255,255,255,0.06)" stroke="${color}" stroke-width="${(strokeUnit * 0.55).toFixed(2)}" stroke-dasharray="${isWarn && !isRep ? `${(strokeUnit * 1.4).toFixed(1)} ${(strokeUnit * 1.1).toFixed(1)}` : "none"}" />
-        <text x="${(sx + bw / 2).toFixed(1)}" y="${(sy + bh / 2 + fontSz * 0.34).toFixed(1)}" text-anchor="middle" fill="${color}" font-size="${fontSz.toFixed(1)}" font-family="Consolas, monospace" font-weight="700">${esc(s.text)}</text>
-      </g>`,
-    );
+  if (showSilk) {
+    for (const s of snapshot.strings) {
+      if (!isSilkscreenLayer(s.layer)) continue;
+      const b = estimateStringBoundingBox(s);
+      const bw = Math.max(12, b.maxX - b.minX);
+      const bh = Math.max(10, b.maxY - b.minY);
+      const sx = b.minX;
+      const sy = -b.maxY;
+      const isHi = highlighted.has(s.primitiveId);
+      const isRep = repaired.has(s.primitiveId);
+      const isWarn = warnPrimIds.has(s.primitiveId) || errorPrimIds.has(s.primitiveId);
+      const color = isRep ? "#34d399" : isHi ? "#38bdf8" : isWarn ? "#fcd34d" : "#e2e8f0";
+      const fontSz = Math.max(strokeUnit * 3.8, Math.min(bh * 0.85, vbH * 0.11));
+      const info = `丝印 "${s.text}" (${s.primitiveId}) · (${s.x}, ${s.y}) mil`;
+      parts.push(
+        `<g class="pcb-prim ${isHi ? "is-hi" : ""} ${isRep ? "is-repaired" : ""}" data-prim-id="${esc(s.primitiveId)}" data-prim-info="${esc(info)}">
+          <rect x="${sx.toFixed(1)}" y="${sy.toFixed(1)}" width="${bw.toFixed(1)}" height="${bh.toFixed(1)}" rx="${(strokeUnit * 0.9).toFixed(1)}" fill="rgba(255,255,255,0.06)" stroke="${color}" stroke-width="${(strokeUnit * 0.55).toFixed(2)}" stroke-dasharray="${isWarn && !isRep ? `${(strokeUnit * 1.4).toFixed(1)} ${(strokeUnit * 1.1).toFixed(1)}` : "none"}" />
+          <text x="${(sx + bw / 2).toFixed(1)}" y="${(sy + bh / 2 + fontSz * 0.34).toFixed(1)}" text-anchor="middle" fill="${color}" font-size="${fontSz.toFixed(1)}" font-family="Consolas, monospace" font-weight="700">${esc(s.text)}</text>
+        </g>`,
+      );
+    }
   }
 
   // Finding radar markers + dual-highlight conflict link

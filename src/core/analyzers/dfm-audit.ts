@@ -239,7 +239,92 @@ export function analyzeDfmAndRules(
     }
   }
 
-  // 4. Native JLCEDA DRC violations
+  // 4. Advanced DFM manufacturability checks (solder bridge, via-in-SMD-pad, high drill aspect ratio)
+  let dfmIdx = 0;
+
+  // 4a. Foreign-net pad-to-pad solder bridge / mask-dam risk (JLC solder-mask dam minimum ~4 mil / 0.1 mm)
+  const bridgeLimitMil = Math.min(profile.minClearanceMil, 4.0);
+  for (let i = 0; i < snapshot.pads.length; i += 1) {
+    const p1 = snapshot.pads[i];
+    if (!p1.net?.trim()) continue;
+    const b1 = padBoundingBox(p1);
+    for (let j = i + 1; j < snapshot.pads.length; j += 1) {
+      const p2 = snapshot.pads[j];
+      if (!p2.net?.trim() || p1.net === p2.net) continue;
+      const sameCopper = p1.layer === p2.layer || p1.layer === 12 || p2.layer === 12;
+      if (!sameCopper) continue;
+      const dist = boxDistanceMil(b1, padBoundingBox(p2));
+      if (dist < bridgeLimitMil) {
+        dfmIdx += 1;
+        findings.push({
+          id: `DFM-BRIDGE-${dfmIdx}`,
+          category: "dfm",
+          severity: dist < 2.5 ? "error" : "warning",
+          tier: "manual_review",
+          net: p1.net,
+          primitiveId: p1.primitiveId,
+          secondaryPrimitiveId: p2.primitiveId,
+          position: {
+            x: Number(((p1.x + p2.x) / 2).toFixed(2)),
+            y: Number(((p1.y + p2.y) / 2).toFixed(2)),
+          },
+          message: `焊盘 ${p1.padNumber ?? p1.primitiveId}（${p1.net}）与异网络焊盘 ${p2.padNumber ?? p2.primitiveId}（${p2.net}）间距仅 ${dist.toFixed(1)} mil（< ${bridgeLimitMil} mil 阻焊桥阈值），绿油桥易脱落并导致回流焊连锡短路`,
+          recommendation: `增大焊盘间距至 >= ${bridgeLimitMil} mil 或缩窄封装阻焊/铜皮宽度，确保板厂可做出完整阻焊桥。`,
+        });
+      }
+    }
+  }
+
+  // 4b. Via-in-SMD-pad solder-wicking risk (skipping large thermal pads >= 80 mil)
+  for (const via of snapshot.vias ?? []) {
+    if (via.holeDiameter > 0 && via.holeDiameter < 8) {
+      dfmIdx += 1;
+      findings.push({
+        id: `DFM-ASPECT-${dfmIdx}`,
+        category: "dfm",
+        severity: "info",
+        tier: "manual_review",
+        net: via.net || undefined,
+        primitiveId: via.primitiveId,
+        position: { x: Number(via.x.toFixed(2)), y: Number(via.y.toFixed(2)) },
+        message: `过孔 ${via.primitiveId} 孔径仅 ${via.holeDiameter} mil（1.6mm 标准板厚径比 ${(63 / via.holeDiameter).toFixed(1)}:1 > 8:1），存在电镀深孔可靠性与微小钻孔加价风险`,
+        recommendation: `非 BGA 密集扇出场景建议改用 >= 12 mil（0.3mm）常规免费过孔，或核实嘉立创微小过孔工艺加价说明。`,
+      });
+    }
+
+    for (const pad of snapshot.pads) {
+      if (pad.layer !== 1 && pad.layer !== 2) continue;
+      if (pad.holeDiameter && pad.holeDiameter > 0) continue;
+      const pBox = padBoundingBox(pad);
+      const pw = pBox.maxX - pBox.minX;
+      const ph = pBox.maxY - pBox.minY;
+      // Exempt large QFN / power exposed thermal pads (>= 80 mil)
+      if (pw >= 80 || ph >= 80) continue;
+      if (
+        via.x >= pBox.minX &&
+        via.x <= pBox.maxX &&
+        via.y >= pBox.minY &&
+        via.y <= pBox.maxY
+      ) {
+        dfmIdx += 1;
+        findings.push({
+          id: `DFM-VIP-${dfmIdx}`,
+          category: "dfm",
+          severity: "warning",
+          tier: "manual_review",
+          net: via.net || pad.net || undefined,
+          primitiveId: via.primitiveId,
+          secondaryPrimitiveId: pad.primitiveId,
+          position: { x: Number(via.x.toFixed(2)), y: Number(via.y.toFixed(2)) },
+          message: `过孔 ${via.primitiveId} 直接落在贴片小焊盘 ${pad.padNumber ?? pad.primitiveId}（${pw.toFixed(0)}×${ph.toFixed(0)} mil）内，回流焊易漏锡/立碑虚焊`,
+          recommendation: `建议将过孔拉出焊盘做短扇出走线；若因高密度必须使用盘中孔，请在下单时选择树脂塞孔电镀盖帽（POFV）。`,
+        });
+        break;
+      }
+    }
+  }
+
+  // 5. Native JLCEDA DRC violations
   let drcIdx = 0;
   for (const v of snapshot.drc?.violations ?? []) {
     drcIdx += 1;
