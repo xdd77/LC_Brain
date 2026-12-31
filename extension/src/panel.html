@@ -779,7 +779,7 @@
         <div class="brand">
           <span class="brand-logo"><span class="brand-dot"></span></span>
           <span>LC-Brain 智能体检与修板</span>
-          <span class="version-tag">v0.7.0</span>
+          <span class="version-tag">v0.8.0</span>
         </div>
         <div class="top-actions">
           <button id="btnToggleRadar" class="sm ghost" type="button" title="展开/收起 2D PCB 拓扑雷达视图">🗺️ 2D 视图</button>
@@ -798,6 +798,7 @@
           <button id="btnDemo2" class="sm">样例 2：USB 多差分</button>
           <button id="btnDemo3" class="sm">样例 3：密集避障拦截</button>
           <button id="btnDemo4" class="sm" style="border-color:rgba(56,189,248,0.45);color:#7dd3fc;">🧠 样例 4：芯片布局+电路防呆</button>
+          <button id="btnDemo5" class="sm" style="border-color:rgba(16,185,129,0.45);color:#6ee7b7;">📐 样例 5：原理图防呆</button>
           <button id="btnImportSnapshot" class="sm">📂 导入快照 JSON</button>
           <input id="fileSnapshotInput" type="file" accept=".json,application/json" class="hidden" />
         </div>
@@ -962,6 +963,7 @@
         <div class="section-title">
           <span>体检与修复报告导出</span>
           <button id="btnCopyMd" class="sm" disabled>复制 Markdown</button>
+          <button id="btnCopyAiPrompt" class="sm" disabled title="零联网生成结构化诊断提示词，方便粘贴给任意外部大模型深入追问">📋 复制 AI 诊断提示词</button>
           <button id="btnDownloadMd" class="sm" disabled>导出 .md</button>
           <button id="btnDownloadHtml" class="sm" disabled>导出 .html (可打印)</button>
         </div>

@@ -2,6 +2,8 @@ import case1Json from "../../examples/case1-power-silkscreen/board.snapshot.json
 import case2Json from "../../examples/case2-usb-hub-diffpair/board.snapshot.json";
 import case3Json from "../../examples/case3-dense-conflict-rollback/board.snapshot.json";
 import case4Json from "../../examples/case4-mcu-layout-brain/board.snapshot.json";
+import case5Json from "../../examples/case5-schematic-circuit-audit/schematic.snapshot.json";
+import { runSchematicAudit } from "../../src/core/analyzers/schematic-audit.js";
 import { runBoardAudit } from "../../src/core/audit-engine.js";
 import { buildFixPlan } from "../../src/core/fixers/fix-planner.js";
 import { executeFixPlanTransactional } from "../../src/core/fixers/transaction-executor.js";
@@ -10,6 +12,7 @@ import {
   formatAuditReportHtml,
   formatAuditReportMarkdown,
   formatFixReportMarkdown,
+  formatSchematicReportMarkdown,
 } from "../../src/core/report-formatter.js";
 import {
   calcMicrostripDiffImpedance,
@@ -24,19 +27,25 @@ import type {
   FixExecutionReport,
   FixLevel,
   FixPlan,
+  SchematicAuditReport,
+  SchematicSnapshot,
 } from "../../src/types/pcb.js";
 import {
   confirmInEda,
   createEdaMutationAdapter,
+  detectActiveDocumentKindInEda,
   type EdaHostApi,
   extractLiveBoardSnapshotInEda,
+  extractLiveSchematicSnapshotInEda,
   focusPrimitivesInEda,
+  focusSchematicPrimitivesInEda,
   resolveEdaGlobal,
   undoAppliedBatchInEda,
 } from "./eda-runtime.js";
 import {
   applyFixActionsToSnapshot,
   renderPcbMinimapSvg,
+  renderSchematicMapSvg,
 } from "./pcb-minimap.js";
 
 function escapeHtml(text: string): string {
@@ -88,9 +97,12 @@ function getHost(): EdaHostApi | null {
   return resolveEdaGlobal();
 }
 
+let currentDocMode: "pcb" | "sch" = "pcb";
 let currentSnapshot: BoardSnapshot | null = null;
 let currentAudit: AuditReport | null = null;
 let currentPlan: FixPlan | null = null;
+let currentSchSnapshot: SchematicSnapshot | null = null;
+let currentSchAudit: SchematicAuditReport | null = null;
 let lastFixReport: FixExecutionReport | null = null;
 let lastAppliedBatch: FixActionResult[] = [];
 let sandboxUndoSnapshot: BoardSnapshot | null = null;
@@ -231,6 +243,20 @@ function initHeader(): void {
 function updateKpis(): void {
   const scoreCard = byId("kpiScoreCard");
   scoreCard.classList.remove("grade-a", "grade-b", "grade-c", "grade-d");
+  if (currentDocMode === "sch" && currentSchAudit) {
+    const { healthScore, healthGrade, totalFindings, bySeverity } = currentSchAudit.summary;
+    scoreCard.classList.add(`grade-${healthGrade.toLowerCase()}`);
+    animateScoreRing(healthScore, healthGrade);
+    byId("kpiTotal").textContent = String(totalFindings);
+    byId("kpiErr").textContent = String(bySeverity.error);
+    byId("kpiWarn").textContent = String(bySeverity.warning);
+    byId("kpiFix").textContent = "0";
+    byId("kpiSkip").textContent = "0";
+    byId("badgeFindings").textContent = String(totalFindings);
+    byId("badgeFixes").textContent = "0";
+    updateTabIndicator();
+    return;
+  }
   if (!currentAudit || !currentPlan) {
     byId("kpiScoreNum").textContent = "-";
     byId("kpiScore").textContent = "待体检";
@@ -259,8 +285,16 @@ function updateKpis(): void {
 
 function renderMinimap(): void {
   const stage = byId("minimapStage");
+  if (currentDocMode === "sch" && currentSchSnapshot) {
+    stage.innerHTML = renderSchematicMapSvg({
+      snapshot: currentSchSnapshot,
+      audit: currentSchAudit,
+      highlightedIds: highlightedPrimIds,
+    });
+    return;
+  }
   if (!currentSnapshot) {
-    stage.innerHTML = `<div style="color:var(--muted);font-size:11.5px;">载入 PCB 或示例沙盒后显示 2D 矢量拓扑雷达</div>`;
+    stage.innerHTML = `<div style="color:var(--muted);font-size:11.5px;">载入 PCB / 原理图或示例沙盒后显示 2D 矢量拓扑雷达</div>`;
     return;
   }
   stage.innerHTML = renderPcbMinimapSvg({
@@ -280,12 +314,14 @@ function renderFindings(): void {
   } else {
     clearBtn.classList.add("hidden");
   }
-  if (!currentAudit) {
+  const activeFindings =
+    currentDocMode === "sch" ? currentSchAudit?.findings : currentAudit?.findings;
+  if (!activeFindings) {
     wrap.innerHTML = `<div class="empty">尚未运行体检。点击上方「⚡ 开始体检」或载入示例沙盒。</div>`;
     return;
   }
   const q = searchQuery.trim().toLowerCase();
-  const items = currentAudit.findings.filter((f) => {
+  const items = activeFindings.filter((f) => {
     const passFilter =
       currentFilter === "all" ||
       (currentFilter === "brain" &&
@@ -362,6 +398,14 @@ function renderFixTab(): void {
   const canSandboxUndo = Boolean((!getHost() || isDemoData) && sandboxUndoSnapshot !== null);
   undoBtn.disabled = !(canLiveUndo || canSandboxUndo);
 
+  if (currentDocMode === "sch") {
+    planWrap.innerHTML = `<div class="empty">当前为原理图语义防呆审查模式。原理图电气错误（如 CC1/CC2 拆分、UART 交叉、补 LDO 电容）建议人工核对修改，转 PCB 后即可使用三档事务自动修板。</div>`;
+    skipWrap.innerHTML = `<div class="empty">原理图模式不执行自动画布改动。</div>`;
+    applyBtn.disabled = true;
+    undoBtn.disabled = true;
+    return;
+  }
+
   if (!currentPlan) {
     planWrap.innerHTML = `<div class="empty">运行体检后自动生成分级修复计划。</div>`;
     skipWrap.innerHTML = `<div class="empty">暂无被拦截跳过的图元。</div>`;
@@ -435,6 +479,19 @@ function renderMetricsTab(): void {
   const decapWrap = byId("decapTableWrap");
   const pWrap = byId("powerTableWrap");
   const dWrap = byId("diffTableWrap");
+  if (currentDocMode === "sch" && currentSchSnapshot && currentSchAudit) {
+    const rows = currentSchSnapshot.components
+      .map(
+        (c) =>
+          `<tr><td>${escapeHtml(c.designator)}</td><td>${escapeHtml(c.name ?? c.value ?? "-")}</td><td>${c.pins.length}</td><td>${escapeHtml(c.pins.map((p) => p.net).filter(Boolean).slice(0, 6).join(", "))}</td><td><button class="sm" data-focus-ids="${escapeHtml(c.primitiveId)}">🎯 定位</button></td></tr>`,
+      )
+      .join("");
+    clusterWrap.innerHTML = `<div class="card sev-info"><div class="card-msg">原理图器件总数：<strong>${currentSchAudit.summary.componentCount}</strong> 颗 ｜ 识别网络：<strong>${currentSchAudit.summary.netCount}</strong> 个 ｜ 评分：<strong>${currentSchAudit.summary.healthScore}/100 (${currentSchAudit.summary.healthGrade})</strong></div></div>`;
+    decapWrap.innerHTML = `<table><thead><tr><th>位号</th><th>器件名/型号</th><th>引脚数</th><th>关联网络（节选）</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table>`;
+    pWrap.innerHTML = `<div class="empty">载入 PCB 或切换至 PCB 标签页后显示电源载流瓶颈。</div>`;
+    dWrap.innerHTML = `<div class="empty">载入 PCB 或切换至 PCB 标签页后显示高速差分阻抗与 Skew。</div>`;
+    return;
+  }
   if (!currentAudit) {
     clusterWrap.innerHTML = `<div class="empty">暂无功能模块聚类数据。</div>`;
     decapWrap.innerHTML = `<div class="empty">暂无芯片去耦分析数据。</div>`;
@@ -562,11 +619,21 @@ function renderMetricsTab(): void {
 function renderReport(): void {
   const pre = byId("mdPreview");
   const copyBtn = byId<HTMLButtonElement>("btnCopyMd");
+  const aiBtn = byId<HTMLButtonElement>("btnCopyAiPrompt");
   const dlBtn = byId<HTMLButtonElement>("btnDownloadMd");
   const htmlBtn = byId<HTMLButtonElement>("btnDownloadHtml");
+  if (currentDocMode === "sch" && currentSchAudit) {
+    pre.textContent = formatSchematicReportMarkdown(currentSchAudit);
+    copyBtn.disabled = false;
+    aiBtn.disabled = false;
+    dlBtn.disabled = false;
+    htmlBtn.disabled = true;
+    return;
+  }
   if (!currentAudit) {
     pre.textContent = "运行体检后将在此生成完整可归档报告。";
     copyBtn.disabled = true;
+    aiBtn.disabled = true;
     dlBtn.disabled = true;
     htmlBtn.disabled = true;
     return;
@@ -576,8 +643,39 @@ function renderReport(): void {
     : formatAuditReportMarkdown(currentAudit);
   pre.textContent = md;
   copyBtn.disabled = false;
+  aiBtn.disabled = false;
   dlBtn.disabled = false;
   htmlBtn.disabled = false;
+}
+
+function buildDeterministicAiPrompt(): string {
+  if (currentDocMode === "sch" && currentSchAudit) {
+    const top = currentSchAudit.findings
+      .slice(0, 10)
+      .map(
+        (f) =>
+          `- [${f.severity.toUpperCase()}][${f.id}] ${f.net ? `网络 ${f.net} · ` : ""}${f.message}\n  建议：${f.recommendation}`,
+      )
+      .join("\n");
+    return [
+      `请作为资深硬件工程师，基于以下 LC-Brain 确定性原理图审查结果，帮我按故障风险从高到低梳理修改清单并补充排查盲区（不要编造未列出的引脚）：`,
+      `工程：${currentSchAudit.projectName ?? currentSchAudit.documentUuid}｜器件 ${currentSchAudit.summary.componentCount} 颗｜网络 ${currentSchAudit.summary.netCount} 个｜健康评分 ${currentSchAudit.summary.healthScore}/100 (${currentSchAudit.summary.healthGrade})`,
+      top || "当前无异常项。",
+    ].join("\n\n");
+  }
+  if (!currentAudit) return "";
+  const top = currentAudit.findings
+    .slice(0, 12)
+    .map(
+      (f) =>
+        `- [${f.severity.toUpperCase()}][${f.id}] ${f.net ? `网络 ${f.net} · ` : ""}${f.primitiveId ? `#${f.primitiveId} · ` : ""}${f.message}`,
+    )
+    .join("\n");
+  return [
+    `请作为资深 PCB 工程师，基于以下 LC-Brain 确定性体检结果（工艺 ${currentAudit.profile.name}），帮我梳理最高优整改顺序、分析潜在连锁风险，并注明需人工复核的拓扑/热设计要点：`,
+    `工程：${currentAudit.projectName ?? currentAudit.documentUuid}｜健康评分 ${currentAudit.summary.healthScore}/100 (${currentAudit.summary.healthGrade})｜总隐患 ${currentAudit.summary.totalFindings}（严重 ${currentAudit.summary.bySeverity.error} / 警告 ${currentAudit.summary.bySeverity.warning} / 可安全修复 ${currentPlan?.actions.length ?? 0} / 几何拦截 ${currentPlan?.skipped.length ?? 0}）`,
+    top || "当前无异常项。",
+  ].join("\n\n");
 }
 
 function renderAll(): void {
@@ -602,6 +700,9 @@ function applySnapshotAnalysis(
     sandboxUndoSnapshot = null;
     repairedPrimIds.clear();
   }
+  currentDocMode = "pcb";
+  currentSchSnapshot = null;
+  currentSchAudit = null;
   isDemoData = demoMode;
   currentSnapshot = snapshot;
   const profileId = byId<HTMLSelectElement>("profileSelect").value;
@@ -628,14 +729,47 @@ function applySnapshotAnalysis(
   );
 }
 
+function applySchematicAnalysis(
+  snapshot: SchematicSnapshot,
+  demoMode: boolean,
+): void {
+  currentDocMode = "sch";
+  currentSchSnapshot = snapshot;
+  currentSchAudit = runSchematicAudit(snapshot);
+  currentSnapshot = null;
+  currentAudit = null;
+  currentPlan = null;
+  lastFixReport = null;
+  sandboxUndoSnapshot = null;
+  highlightedPrimIds.clear();
+  repairedPrimIds.clear();
+  waivedFindingIds.clear();
+  isDemoData = demoMode;
+  byId("execLog").classList.add("hidden");
+  byId("boardMeta").textContent = `[原理图] ${snapshot.projectName ?? snapshot.documentUuid} · ${currentSchAudit.summary.componentCount} 器件 / ${currentSchAudit.summary.netCount} 网络`;
+  renderAll();
+  setStatus(
+    `${demoMode ? "[沙盒] " : ""}原理图防呆完成：评分 ${currentSchAudit.summary.healthScore}/100 (${currentSchAudit.summary.healthGrade}) · 共 ${currentSchAudit.summary.totalFindings} 项（严重 ${currentSchAudit.summary.bySeverity.error} / 警告 ${currentSchAudit.summary.bySeverity.warning}）`,
+    currentSchAudit.summary.bySeverity.error > 0 ? "normal" : "ok",
+  );
+}
+
 async function runLiveAudit(): Promise<void> {
   const host = getHost();
   if (!host) {
     setStatus("当前为离线沙盒环境，请点击上方“示例沙盒”按钮体验实时自动修板与 2D 雷达，或在嘉立创 EDA 中打开。", "err");
-    showToast("离线模式下请点击「样例 1/2/3」或导入快照 JSON", "err");
+    showToast("离线模式下请点击「样例 1~5」或导入快照 JSON", "err");
     return;
   }
   try {
+    const kind = await detectActiveDocumentKindInEda(host);
+    if (kind === "sch") {
+      setStatus("正在扫描当前原理图器件引脚与网表语义...", "scanning");
+      const schSnap = await extractLiveSchematicSnapshotInEda(host);
+      applySchematicAnalysis(schSnap, false);
+      showToast(`已完成 ${schSnap.projectName ?? "当前原理图"} 防呆审查`, "ok");
+      return;
+    }
     setStatus("正在扫描当前 PCB 几何拓扑与 DRC 状态...", "scanning");
     const snapshot = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
     applySnapshotAnalysis(snapshot, false, { resetWaivers: true });
@@ -797,12 +931,17 @@ function focusAndHighlightIds(ids: string[]): void {
 
   const host = getHost();
   if (!host || isDemoData) {
-    const msg = `已在 2D 雷达高亮定位：${cleanIds.join(" ⇄ ")}（实机模式下同步飞屏框选 PCB 画布）`;
+    const targetLabel = currentDocMode === "sch" ? "原理图" : "PCB";
+    const msg = `已在 2D 雷达高亮定位：${cleanIds.join(" ⇄ ")}（实机模式下同步飞屏框选 ${targetLabel} 画布）`;
     setStatus(msg, "ok");
     byId("minimapHud").textContent = `🎯 已锁定：${cleanIds.join(" ⇄ ")}`;
     return;
   }
-  void focusPrimitivesInEda(host, cleanIds).then((r) => {
+  const focusPromise =
+    currentDocMode === "sch"
+      ? focusSchematicPrimitivesInEda(host, cleanIds)
+      : focusPrimitivesInEda(host, cleanIds);
+  void focusPromise.then((r) => {
     setStatus(r.message, r.ok ? "ok" : "err");
     byId("minimapHud").textContent = r.message;
   });
@@ -902,6 +1041,14 @@ function bindEvents(): void {
       byId<HTMLSelectElement>("fixLevelSelect").value = "layout";
       applySnapshotAnalysis(case4Json as unknown as BoardSnapshot, true, { resetWaivers: true });
       showToast("已载入样例 4（可切到「安全修板」一键将未布线去耦电容 C1 自动吸附至 U1 电源脚旁 + 扶正倒置丝印 R1）", "ok");
+    } catch (err) {
+      setStatus(err instanceof Error ? err.message : String(err), "err");
+    }
+  });
+  byId("btnDemo5").addEventListener("click", () => {
+    try {
+      applySchematicAnalysis(case5Json as unknown as SchematicSnapshot, true);
+      showToast("已载入样例 5（原理图 CC1/CC2 短接、UART 未交叉、LDO 缺输出电容、悬空标签防呆）", "ok");
     } catch (err) {
       setStatus(err instanceof Error ? err.message : String(err), "err");
     }
@@ -1080,6 +1227,19 @@ function bindEvents(): void {
     } catch {
       setStatus("复制失败，请手动选中报告文本复制。", "err");
       showToast("复制失败，请手动选中复制", "err");
+    }
+  });
+
+  byId("btnCopyAiPrompt").addEventListener("click", async () => {
+    const prompt = buildDeterministicAiPrompt();
+    if (!prompt) return;
+    try {
+      await navigator.clipboard.writeText(prompt);
+      setStatus("已复制结构化 AI 诊断提示词（零联网、无需 API Key）。", "ok");
+      showToast("已复制 AI 诊断提示词，可直接粘贴给任意大模型", "ok");
+    } catch {
+      setStatus("复制失败，请手动复制报告内容。", "err");
+      showToast("复制失败，请手动复制", "err");
     }
   });
 

@@ -1,0 +1,118 @@
+{
+  "capturedAt": "2026-12-30T16:00:00Z",
+  "editorVersion": "4.1.128",
+  "projectName": "Case5-STM32-CH340-Schematic-Brain",
+  "documentUuid": "example-case5-sch",
+  "components": [
+    {
+      "primitiveId": "sch_usb1",
+      "designator": "USB1",
+      "name": "TYPE-C-16P",
+      "x": 100,
+      "y": 300,
+      "pins": [
+        { "pinNumber": "A4", "pinName": "VBUS", "net": "+5V" },
+        { "pinNumber": "A1", "pinName": "GND", "net": "GND" },
+        { "pinNumber": "A5", "pinName": "CC1", "net": "CC_SHARED" },
+        { "pinNumber": "B5", "pinName": "CC2", "net": "CC_SHARED" },
+        { "pinNumber": "A6", "pinName": "DP", "net": "USB_DP" },
+        { "pinNumber": "A7", "pinName": "DM", "net": "USB_DM" }
+      ]
+    },
+    {
+      "primitiveId": "sch_r_cc",
+      "designator": "R1",
+      "name": "5.1k",
+      "value": "5.1k",
+      "x": 180,
+      "y": 220,
+      "pins": [
+        { "pinNumber": "1", "pinName": "1", "net": "CC_SHARED" },
+        { "pinNumber": "2", "pinName": "2", "net": "GND" }
+      ]
+    },
+    {
+      "primitiveId": "sch_u_ldo",
+      "designator": "U2",
+      "name": "AMS1117-3.3",
+      "value": "AMS1117-3.3",
+      "x": 320,
+      "y": 420,
+      "pins": [
+        { "pinNumber": "3", "pinName": "VIN", "net": "+5V" },
+        { "pinNumber": "1", "pinName": "GND", "net": "GND" },
+        { "pinNumber": "2", "pinName": "VOUT", "net": "+3V3" }
+      ]
+    },
+    {
+      "primitiveId": "sch_c_in",
+      "designator": "C1",
+      "name": "10uF",
+      "value": "10uF",
+      "x": 260,
+      "y": 420,
+      "pins": [
+        { "pinNumber": "1", "pinName": "1", "net": "+5V" },
+        { "pinNumber": "2", "pinName": "2", "net": "GND" }
+      ]
+    },
+    {
+      "primitiveId": "sch_u_ch340",
+      "designator": "U3",
+      "name": "CH340C",
+      "value": "CH340C",
+      "x": 320,
+      "y": 260,
+      "pins": [
+        { "pinNumber": "16", "pinName": "VCC", "net": "+3V3" },
+        { "pinNumber": "1", "pinName": "GND", "net": "GND" },
+        { "pinNumber": "5", "pinName": "UD+", "net": "USB_DP" },
+        { "pinNumber": "6", "pinName": "UD-", "net": "USB_DM" },
+        { "pinNumber": "2", "pinName": "TXD", "net": "UART1_TX" },
+        { "pinNumber": "3", "pinName": "RXD", "net": "UART1_RX_TYPO" }
+      ]
+    },
+    {
+      "primitiveId": "sch_u_mcu",
+      "designator": "U1",
+      "name": "STM32F103C8T6",
+      "value": "STM32F103C8T6",
+      "x": 620,
+      "y": 300,
+      "pins": [
+        { "pinNumber": "24", "pinName": "VDD", "net": "+3V3" },
+        { "pinNumber": "23", "pinName": "VSS", "net": "GND" },
+        { "pinNumber": "30", "pinName": "USART1_TX", "net": "UART1_TX" },
+        { "pinNumber": "31", "pinName": "USART1_RX", "net": "UART1_RX" },
+        { "pinNumber": "5", "pinName": "OSC_IN", "net": "OSC_IN" },
+        { "pinNumber": "6", "pinName": "OSC_OUT", "net": "OSC_OUT" },
+        { "pinNumber": "42", "pinName": "I2C1_SCL", "net": "I2C_SCL" },
+        { "pinNumber": "43", "pinName": "I2C1_SDA", "net": "I2C_SDA" }
+      ]
+    },
+    {
+      "primitiveId": "sch_y1",
+      "designator": "Y1",
+      "name": "8MHz",
+      "value": "8MHz",
+      "x": 520,
+      "y": 140,
+      "pins": [
+        { "pinNumber": "1", "pinName": "1", "net": "OSC_IN" },
+        { "pinNumber": "2", "pinName": "2", "net": "OSC_OUT" }
+      ]
+    },
+    {
+      "primitiveId": "sch_led1",
+      "designator": "LED1",
+      "name": "LED-GREEN",
+      "value": "LED",
+      "x": 760,
+      "y": 420,
+      "pins": [
+        { "pinNumber": "1", "pinName": "A", "net": "+3V3" },
+        { "pinNumber": "2", "pinName": "K", "net": "GND" }
+      ]
+    }
+  ]
+}

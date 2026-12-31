@@ -181,6 +181,21 @@ test("parseCliArgs supports init, rules impedance, --config, --ignore-net and me
   assert.equal(imp.profileId, "jlc-4layer-std-1oz");
   assert.equal(imp.targetOhm, 90);
 
+  const sch = parseCliArgs([
+    "check-sch",
+    "--snapshot",
+    "sch.json",
+    "--out",
+    "sch.md",
+    "--json",
+  ]);
+  assert.deepEqual(sch, {
+    command: "check-sch",
+    snapshotPath: "sch.json",
+    outPath: "sch.md",
+    json: true,
+  });
+
   const chk = parseCliArgs([
     "check",
     "--config",

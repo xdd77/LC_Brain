@@ -4,12 +4,15 @@ import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js"
 import { z } from "zod";
 import { extractBoardSnapshot } from "../bridge/board-extractor.js";
 import { executeFixPlanLive } from "../bridge/fix-executor.js";
+import { extractSchematicSnapshot } from "../bridge/schematic-extractor.js";
+import { runSchematicAudit } from "../core/analyzers/schematic-audit.js";
 import { runBoardAudit } from "../core/audit-engine.js";
 import { buildFixPlan } from "../core/fixers/fix-planner.js";
 import { executeFixPlanTransactional } from "../core/fixers/transaction-executor.js";
 import {
   formatAuditReportMarkdown,
   formatFixReportMarkdown,
+  formatSchematicReportMarkdown,
 } from "../core/report-formatter.js";
 import {
   calcMicrostripDiffImpedance,
@@ -21,7 +24,7 @@ import {
   listInterfaceSpecs,
   listProcessProfiles,
 } from "../rules/process-db.js";
-import type { BoardSnapshot } from "../types/pcb.js";
+import type { BoardSnapshot, SchematicSnapshot } from "../types/pcb.js";
 
 const NO_OP_ADAPTER = {
   async runDrc() {
@@ -59,7 +62,7 @@ async function loadSnapshot(options: {
 export function createLcBrainMcpServer(): McpServer {
   const server = new McpServer({
     name: "lc-brain",
-    version: "0.7.0",
+    version: "0.8.0",
   });
 
   server.tool(
@@ -318,6 +321,46 @@ export function createLcBrainMcpServer(): McpServer {
             {
               type: "text",
               text: `${JSON.stringify({ summary: report.summary, drcBeforeCount: report.drcBeforeCount, drcAfterCount: report.drcAfterCount }, null, 2)}\n\n${formatFixReportMarkdown(report)}`,
+            },
+          ],
+        };
+      } catch (err) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: err instanceof Error ? err.message : String(err) }],
+        };
+      }
+    },
+  );
+
+  server.tool(
+    "lc_brain_audit_schematic",
+    "对当前打开的嘉立创 EDA 原理图（或离线 SchematicSnapshot JSON）执行 7 项通用电路语义防呆审查：I2C 上拉、Type-C CC 短接/悬空、LED 限流电阻、晶振负载电容、LDO 输入/输出滤波电容、UART TX↔RX 交叉、单端悬空网络拼写笔误。",
+    {
+      snapshotPath: z
+        .string()
+        .optional()
+        .describe("离线 SchematicSnapshot JSON 路径；留空则读取当前打开的嘉立创 EDA 原理图"),
+    },
+    async ({ snapshotPath }) => {
+      try {
+        const snapshot: SchematicSnapshot = snapshotPath
+          ? (JSON.parse(await readFile(snapshotPath, "utf-8")) as SchematicSnapshot)
+          : await extractSchematicSnapshot();
+        const report = runSchematicAudit(snapshot);
+        return {
+          content: [
+            {
+              type: "text",
+              text: `${JSON.stringify(
+                {
+                  summary: report.summary,
+                  healthScore: report.summary.healthScore,
+                  healthGrade: report.summary.healthGrade,
+                },
+                null,
+                2,
+              )}\n\n${formatSchematicReportMarkdown(report)}`,
             },
           ],
         };

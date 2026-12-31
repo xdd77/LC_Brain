@@ -6,6 +6,7 @@ import type {
   FixExecutionReport,
   FixTier,
   PowerCurrentSource,
+  SchematicAuditReport,
   Severity,
 } from "../types/pcb.js";
 
@@ -453,4 +454,40 @@ export function formatAuditReportHtml(
   </div>
 </body>
 </html>`;
+}
+
+/**
+ * Format a `SchematicAuditReport` as a clean Chinese Markdown circuit-semantic audit report.
+ */
+export function formatSchematicReportMarkdown(report: SchematicAuditReport): string {
+  const lines: string[] = [];
+  const { summary } = report;
+
+  lines.push(`# LC-Brain 原理图电路防呆深度审查报告`);
+  lines.push("");
+  lines.push(`- **工程名称**：${report.projectName ?? "<未命名工程>"}（\`${report.documentUuid}\`）`);
+  lines.push(`- **编辑器版本**：${report.editorVersion}`);
+  lines.push(`- **审查时间**：${report.generatedAt}`);
+  lines.push(
+    `- **电路规模**：器件 ${summary.componentCount} 颗 ｜ 网络 ${summary.netCount} 个 ｜ **健康评分：${summary.healthScore} / 100（等级 ${summary.healthGrade}）**`,
+  );
+  lines.push(
+    `- **检出汇总**：共 **${summary.totalFindings}** 项（🔴 严重 ${summary.bySeverity.error} · 🟡 警告 ${summary.bySeverity.warning} · 🔵 提示 ${summary.bySeverity.info}）`,
+  );
+  lines.push("");
+  lines.push(`## 电路语义防呆清单`);
+  lines.push("");
+  if (report.findings.length === 0) {
+    lines.push(`✅ 未发现原理图常见电路语义防呆隐患（I2C 上拉 / Type-C CC / 串口交叉 / 晶振负载 / LDO 稳压电容 / 悬空笔误网络均正常）。`);
+  } else {
+    for (const f of report.findings) {
+      lines.push(formatFindingLine(f));
+    }
+  }
+  lines.push("");
+  lines.push(`---`);
+  lines.push(
+    `> **说明**：原理图语义审查覆盖高频硬件防呆项（CC1/CC2 独立下拉、UART TX↔RX 交叉、LDO 环路电容、I2C 上拉、晶振起振电容、单端悬空网络标签），助你在转 PCB 前提前拦截低级硬件 Bug。`,
+  );
+  return lines.join("\n");
 }

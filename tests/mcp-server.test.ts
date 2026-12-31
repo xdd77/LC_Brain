@@ -5,7 +5,7 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { createLcBrainMcpServer } from "../dist/mcp/server.js";
 
-test("MCP server registers all 6 tools and serves deterministic audit, impedance, plan, and safety refusal", async () => {
+test("MCP server registers all 7 tools and serves deterministic audit, schematic audit, impedance, plan, and safety refusal", async () => {
   const server = createLcBrainMcpServer();
   const client = new Client({ name: "lc-brain-test-client", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -21,6 +21,7 @@ test("MCP server registers all 6 tools and serves deterministic audit, impedance
     assert.deepEqual(names, [
       "lc_brain_apply_safe_fix",
       "lc_brain_audit_pcb",
+      "lc_brain_audit_schematic",
       "lc_brain_calc_diff_impedance",
       "lc_brain_calc_trace_width",
       "lc_brain_list_rules",
@@ -73,6 +74,18 @@ test("MCP server registers all 6 tools and serves deterministic audit, impedance
     const planText = (planRes.content as Array<{ text: string }>)[0].text;
     assert.match(planText, /c3_neighbor_pad/);
     assert.match(planText, /c3_locked_line/);
+
+    const case5Path = fileURLToPath(
+      new URL("../examples/case5-schematic-circuit-audit/schematic.snapshot.json", import.meta.url),
+    );
+    const schRes = await client.callTool({
+      name: "lc_brain_audit_schematic",
+      arguments: { snapshotPath: case5Path },
+    });
+    const schText = (schRes.content as Array<{ text: string }>)[0].text;
+    assert.match(schText, /SCH-TYPEC-CC-SHORT-/);
+    assert.match(schText, /SCH-UART-CROSS-/);
+    assert.match(schText, /LC-Brain 原理图电路防呆深度审查报告/);
 
     const refuseRes = await client.callTool({
       name: "lc_brain_apply_safe_fix",

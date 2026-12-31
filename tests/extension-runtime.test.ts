@@ -12,7 +12,9 @@ import {
 import {
   applyFixActionsToSnapshot,
   renderPcbMinimapSvg,
+  renderSchematicMapSvg,
 } from "../extension/src/pcb-minimap.ts";
+import { runSchematicAudit } from "../dist/core/analyzers/schematic-audit.js";
 import { runBoardAudit } from "../dist/core/audit-engine.js";
 import { buildFixPlan } from "../dist/core/fixers/fix-planner.js";
 import { executeFixPlanTransactional } from "../dist/core/fixers/transaction-executor.js";
@@ -197,6 +199,8 @@ test("packaged .eext archive satisfies JLCEDA Pro extension contract", async () 
   );
   assert.match(manifest.uuid, /^[a-z0-9]{32}$/);
   assert.equal(manifest.entry, "./dist/index");
+  assert.ok(Array.isArray(manifest.headerMenus?.sch), "Missing headerMenus.sch entry");
+  assert.equal(manifest.headerMenus.sch[0]?.menuItems?.some((m: { registerFn: string }) => m.registerFn === "quickAudit"), true);
 
   const eextBytes = readFileSync(
     new URL(`../build/dist/${manifest.name}_v${manifest.version}.eext`, import.meta.url),
@@ -353,4 +357,24 @@ test("pcb-minimap renders interactive 2D SVG radar and applies visual sandbox fi
   const c4After = runBoardAudit(c4Next);
   assert.equal(c4After.findings.some((f) => f.id.startsWith("LAYOUT-DECAP-")), false);
   assert.ok(c4After.summary.healthScore >= c4Before.summary.healthScore + 15);
+});
+
+test("renderSchematicMapSvg renders Case 5 component blocks and fault links", () => {
+  const case5 = JSON.parse(
+    readFileSync(
+      new URL("../examples/case5-schematic-circuit-audit/schematic.snapshot.json", import.meta.url),
+      "utf-8",
+    ),
+  );
+  const schAudit = runSchematicAudit(case5);
+  const svg = renderSchematicMapSvg({
+    snapshot: case5,
+    audit: schAudit,
+    highlightedIds: new Set(["sch_usb1"]),
+  });
+  assert.match(svg, /<svg class="pcb-svg"/);
+  assert.match(svg, /USB1/);
+  assert.match(svg, /CH340C/);
+  assert.match(svg, /UART1_TX/);
+  assert.match(svg, /radar-ring/);
 });

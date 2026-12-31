@@ -10,6 +10,8 @@ import type {
   AuditReport,
   BoardSnapshot,
   FixAction,
+  SchematicAuditReport,
+  SchematicSnapshot,
 } from "../../src/types/pcb.js";
 
 export interface MinimapRenderOptions {
@@ -475,6 +477,176 @@ export function renderPcbMinimapSvg(options: MinimapRenderOptions): string {
     parts.push(
       `<circle class="radar-focus" cx="${c.x.toFixed(1)}" cy="${c.y.toFixed(1)}" r="${(pulseR * 1.55).toFixed(1)}" fill="none" stroke="#38bdf8" stroke-width="${(strokeUnit * 1.15).toFixed(2)}" />`,
     );
+  }
+
+  parts.push(`</svg>`);
+  return parts.join("\n");
+}
+
+export interface SchematicMapRenderOptions {
+  snapshot: SchematicSnapshot;
+  audit?: SchematicAuditReport | null;
+  highlightedIds?: Set<string>;
+}
+
+/**
+ * Render an interactive 2D SVG schematic circuit-topology fault map from `SchematicSnapshot`.
+ * Highlights error/warning components, faulty net links (e.g. UART TX-TX short), and pulsing radar rings.
+ */
+export function renderSchematicMapSvg(options: SchematicMapRenderOptions): string {
+  const { snapshot, audit } = options;
+  const highlighted = options.highlightedIds ?? new Set<string>();
+  const comps = snapshot.components ?? [];
+
+  if (comps.length === 0) {
+    return `<svg class="pcb-svg" viewBox="0 0 400 150" xmlns="http://www.w3.org/2000/svg">
+      <text x="200" y="78" text-anchor="middle" fill="#64748b" font-size="12">暂无原理图器件数据</text>
+    </svg>`;
+  }
+
+  // Assign deterministic layout positions for any component lacking (x, y)
+  const positions = new Map<string, { x: number; y: number }>();
+  comps.forEach((c, i) => {
+    const cx = Number.isFinite(c.x) ? Number(c.x) : 140 + (i % 4) * 180;
+    const cy = Number.isFinite(c.y) ? Number(c.y) : 180 + Math.floor(i / 4) * 160;
+    positions.set(c.primitiveId, { x: cx, y: cy });
+  });
+
+  let minX = Number.POSITIVE_INFINITY;
+  let minY = Number.POSITIVE_INFINITY;
+  let maxX = Number.NEGATIVE_INFINITY;
+  let maxY = Number.NEGATIVE_INFINITY;
+
+  for (const pos of positions.values()) {
+    const sx = pos.x;
+    const sy = -pos.y;
+    if (sx - 70 < minX) minX = sx - 70;
+    if (sy - 45 < minY) minY = sy - 45;
+    if (sx + 70 > maxX) maxX = sx + 70;
+    if (sy + 45 > maxY) maxY = sy + 45;
+  }
+
+  const rawW = Math.max(240, maxX - minX);
+  const rawH = Math.max(140, maxY - minY);
+  const marginX = rawW * 0.1;
+  const marginY = rawH * 0.16;
+  const vbX = minX - marginX;
+  const vbY = minY - marginY;
+  const vbW = rawW + marginX * 2;
+  const vbH = rawH + marginY * 2;
+  const strokeUnit = Math.max(1.2, Math.min(vbW, vbH) * 0.008);
+
+  const errSet = new Set<string>();
+  const warnSet = new Set<string>();
+  const faultNets = new Map<string, "error" | "warning" | "info">();
+  for (const f of audit?.findings ?? []) {
+    if (f.primitiveId) {
+      if (f.severity === "error") errSet.add(f.primitiveId);
+      else if (f.severity === "warning") warnSet.add(f.primitiveId);
+    }
+    if (f.secondaryPrimitiveId) {
+      if (f.severity === "error") errSet.add(f.secondaryPrimitiveId);
+      else if (f.severity === "warning") warnSet.add(f.secondaryPrimitiveId);
+    }
+    if (f.net) {
+      const prev = faultNets.get(f.net);
+      if (!prev || f.severity === "error" || (f.severity === "warning" && prev === "info")) {
+        faultNets.set(f.net, f.severity);
+      }
+    }
+  }
+
+  const gridStep = Math.max(40, Math.pow(10, Math.floor(Math.log10(Math.max(vbW, vbH) / 7))));
+  const parts: string[] = [];
+  parts.push(
+    `<svg class="pcb-svg" viewBox="${vbX.toFixed(1)} ${vbY.toFixed(1)} ${vbW.toFixed(1)} ${vbH.toFixed(1)}" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">`,
+  );
+  parts.push(`<defs>
+    <pattern id="schGrid" width="${gridStep}" height="${gridStep}" patternUnits="userSpaceOnUse">
+      <path d="M ${gridStep} 0 L 0 0 0 ${gridStep}" fill="none" stroke="rgba(56,189,248,0.08)" stroke-width="${(strokeUnit * 0.45).toFixed(2)}" />
+    </pattern>
+    <filter id="schGlow" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="${(strokeUnit * 1.6).toFixed(2)}" result="blur" />
+      <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+    </filter>
+  </defs>`);
+  parts.push(
+    `<rect x="${vbX.toFixed(1)}" y="${vbY.toFixed(1)}" width="${vbW.toFixed(1)}" height="${vbH.toFixed(1)}" fill="url(#schGrid)" />`,
+  );
+
+  // Draw links between components sharing faulted non-ground/non-power nets or explicit finding pairs
+  const drawnLinks = new Set<string>();
+  for (const [net, sev] of faultNets.entries()) {
+    if (/^(gnd|vss|agnd|pgnd|dgnd|\+5v|\+3v3|vdd|vcc|vbus|vin)$/i.test(net)) continue;
+    const owners = comps.filter((c) => c.pins.some((p) => p.net.trim() === net));
+    for (let i = 0; i < owners.length; i += 1) {
+      for (let j = i + 1; j < owners.length; j += 1) {
+        const a = owners[i];
+        const b = owners[j];
+        const key = `${a.primitiveId}|${b.primitiveId}|${net}`;
+        if (drawnLinks.has(key)) continue;
+        drawnLinks.add(key);
+        const pa = positions.get(a.primitiveId)!;
+        const pb = positions.get(b.primitiveId)!;
+        const col = sev === "error" ? "#fb7185" : "#fbbf24";
+        parts.push(
+          `<line x1="${pa.x.toFixed(1)}" y1="${(-pa.y).toFixed(1)}" x2="${pb.x.toFixed(1)}" y2="${(-pb.y).toFixed(1)}" stroke="${col}" stroke-width="${(strokeUnit * 1.05).toFixed(2)}" stroke-dasharray="${(strokeUnit * 2.5).toFixed(1)} ${(strokeUnit * 1.5).toFixed(1)}" stroke-opacity="0.82" />`,
+        );
+        parts.push(
+          `<text x="${((pa.x + pb.x) / 2).toFixed(1)}" y="${((-(pa.y + pb.y) / 2) - strokeUnit * 1.4).toFixed(1)}" text-anchor="middle" fill="${col}" font-size="${(strokeUnit * 3.8).toFixed(1)}" font-family="Consolas, monospace">${esc(net)}</text>`,
+        );
+      }
+    }
+  }
+
+  // Draw explicit secondaryPrimitiveId conflict links
+  for (const f of audit?.findings ?? []) {
+    if (!f.primitiveId || !f.secondaryPrimitiveId) continue;
+    const pa = positions.get(f.primitiveId);
+    const pb = positions.get(f.secondaryPrimitiveId);
+    if (!pa || !pb) continue;
+    const col = f.severity === "error" ? "#fb7185" : "#fbbf24";
+    parts.push(
+      `<line x1="${pa.x.toFixed(1)}" y1="${(-pa.y).toFixed(1)}" x2="${pb.x.toFixed(1)}" y2="${(-pb.y).toFixed(1)}" stroke="${col}" stroke-width="${(strokeUnit * 1.4).toFixed(2)}" stroke-dasharray="${(strokeUnit * 2.2).toFixed(1)} ${(strokeUnit * 1.3).toFixed(1)}" />`,
+    );
+  }
+
+  // Render component blocks
+  const boxW = Math.max(82, rawW * 0.13);
+  const boxH = Math.max(42, rawH * 0.135);
+  for (const c of comps) {
+    const pos = positions.get(c.primitiveId)!;
+    const sx = pos.x;
+    const sy = -pos.y;
+    const isHi = highlighted.has(c.primitiveId);
+    const isErr = errSet.has(c.primitiveId);
+    const isWarn = warnSet.has(c.primitiveId);
+    const stroke = isHi ? "#38bdf8" : isErr ? "#fb7185" : isWarn ? "#fbbf24" : "rgba(148,163,184,0.45)";
+    const fill = isHi
+      ? "rgba(56,189,248,0.18)"
+      : isErr
+        ? "rgba(244,63,94,0.12)"
+        : isWarn
+          ? "rgba(245,158,11,0.10)"
+          : "rgba(19,28,49,0.85)";
+    const label = c.name || c.value || "";
+    const shortLabel = label.length > 13 ? `${label.slice(0, 12)}…` : label;
+    const info = `器件 ${c.designator}${label ? ` (${label})` : ""} · ${c.pins.length} 引脚`;
+    parts.push(
+      `<g class="pcb-prim ${isHi ? "is-hi" : ""}" data-prim-id="${esc(c.primitiveId)}" data-prim-info="${esc(info)}">
+        <rect x="${(sx - boxW / 2).toFixed(1)}" y="${(sy - boxH / 2).toFixed(1)}" width="${boxW.toFixed(1)}" height="${boxH.toFixed(1)}" rx="${(strokeUnit * 2.2).toFixed(1)}" fill="${fill}" stroke="${stroke}" stroke-width="${(strokeUnit * (isHi || isErr ? 1.3 : 0.85)).toFixed(2)}" ${isHi || isErr ? 'filter="url(#schGlow)"' : ""} />
+        <text x="${sx.toFixed(1)}" y="${(sy - boxH * 0.08).toFixed(1)}" text-anchor="middle" fill="${isHi ? "#7dd3fc" : "#f1f5f9"}" font-size="${(strokeUnit * 4.8).toFixed(1)}" font-family="Consolas, monospace" font-weight="700">${esc(c.designator)}</text>
+        <text x="${sx.toFixed(1)}" y="${(sy + boxH * 0.28).toFixed(1)}" text-anchor="middle" fill="#94a3b8" font-size="${(strokeUnit * 3.3).toFixed(1)}" font-family="Consolas, monospace">${esc(shortLabel)}</text>
+      </g>`,
+    );
+    if (isErr || isWarn || isHi) {
+      parts.push(
+        `<circle class="radar-ring ${isHi ? "is-hi" : ""}" cx="${(sx + boxW / 2 - strokeUnit * 2).toFixed(1)}" cy="${(sy - boxH / 2 + strokeUnit * 2).toFixed(1)}" r="${(strokeUnit * 3.2).toFixed(1)}" fill="none" stroke="${stroke}" stroke-width="${(strokeUnit * 0.9).toFixed(2)}" pointer-events="none" />`,
+      );
+      parts.push(
+        `<circle cx="${(sx + boxW / 2 - strokeUnit * 2).toFixed(1)}" cy="${(sy - boxH / 2 + strokeUnit * 2).toFixed(1)}" r="${(strokeUnit * 1.4).toFixed(1)}" fill="${stroke}" pointer-events="none" />`,
+      );
+    }
   }
 
   parts.push(`</svg>`);

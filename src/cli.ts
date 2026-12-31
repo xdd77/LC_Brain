@@ -6,12 +6,14 @@ import { fileURLToPath } from "node:url";
 import { extractBoardSnapshot } from "./bridge/board-extractor.js";
 import { detectCliExecutable, listSessions, runDoctor } from "./bridge/cli-runner.js";
 import { executeFixPlanLive } from "./bridge/fix-executor.js";
+import { extractSchematicSnapshot } from "./bridge/schematic-extractor.js";
 import {
   DEFAULT_CONFIG_FILENAME,
   DEFAULT_PROJECT_CONFIG_TEMPLATE,
   loadProjectConfig,
   mergeAuditOptions,
 } from "./config/project-config.js";
+import { runSchematicAudit } from "./core/analyzers/schematic-audit.js";
 import { runBoardAudit } from "./core/audit-engine.js";
 import { buildFixPlan } from "./core/fixers/fix-planner.js";
 import {
@@ -22,6 +24,7 @@ import {
   formatAuditReportHtml,
   formatAuditReportMarkdown,
   formatFixReportMarkdown,
+  formatSchematicReportMarkdown,
 } from "./core/report-formatter.js";
 import {
   calcMicrostripDiffImpedance,
@@ -34,7 +37,12 @@ import {
   listProcessProfiles,
 } from "./rules/process-db.js";
 import { startMcpStdioServer } from "./mcp/server.js";
-import type { BoardSnapshot, FixExecutionReport, FixLevel } from "./types/pcb.js";
+import type {
+  BoardSnapshot,
+  FixExecutionReport,
+  FixLevel,
+  SchematicSnapshot,
+} from "./types/pcb.js";
 
 export interface ParsedCliCommand {
   command:
@@ -45,6 +53,7 @@ export interface ParsedCliCommand {
     | "rules-impedance"
     | "doctor"
     | "check"
+    | "check-sch"
     | "fix"
     | "mcp";
   currentA?: number;
@@ -70,7 +79,7 @@ export interface ParsedCliCommand {
   force?: boolean;
 }
 
-const HELP_TEXT = `LC-Brain v0.7.0 — Rule-as-Code PCB checker & safe fixer for JLCEDA Pro
+const HELP_TEXT = `LC-Brain v0.8.0 — Rule-as-Code PCB & Schematic checker and safe fixer for JLCEDA Pro
 
 Usage:
   lc-brain <command> [options]
@@ -88,6 +97,10 @@ Commands:
     --out <path>              Write report (Markdown, HTML if .html, or JSON) to file
     --no-drc                  Skip running live pcb_Drc.checkDetailed()
     --json                    Print AuditReport as JSON instead of Markdown
+  check-sch [options]         Run circuit-semantic audit on active Schematic or snapshot
+    --snapshot <path>         Audit an offline SchematicSnapshot JSON file
+    --out <path>              Write report (Markdown or JSON) to file
+    --json                    Print SchematicAuditReport as JSON instead of Markdown
   fix [options]               Plan (dry-run default) or apply safe transactional PCB fixes
     --level <rules|safe|layout> Fix level: "rules" (tier 1), "safe" (tier 1+2, default), or "layout" (+ decap snap & silkscreen normalizer)
     --apply                   Execute mutations live in JLCEDA Pro with DRC rollback guard
@@ -215,6 +228,16 @@ export function parseCliArgs(argv: string[]): ParsedCliCommand {
     return {
       command: "check",
       ...parseBoardCommonFlags(argv.slice(1)),
+    };
+  }
+
+  if (first === "check-sch") {
+    const schArgs = argv.slice(1);
+    return {
+      command: "check-sch",
+      snapshotPath: readFlagValue(schArgs, "--snapshot"),
+      outPath: readFlagValue(schArgs, "--out"),
+      json: schArgs.includes("--json"),
     };
   }
 
@@ -561,6 +584,24 @@ async function handleFix(parsed: ParsedCliCommand): Promise<void> {
   }
 }
 
+async function handleCheckSch(parsed: ParsedCliCommand): Promise<void> {
+  const snapshot: SchematicSnapshot = parsed.snapshotPath
+    ? (JSON.parse(await readFile(parsed.snapshotPath, "utf-8")) as SchematicSnapshot)
+    : await extractSchematicSnapshot();
+  const report = runSchematicAudit(snapshot);
+  const output = parsed.json
+    ? JSON.stringify(report, null, 2)
+    : formatSchematicReportMarkdown(report);
+  if (parsed.outPath) {
+    await writeFile(parsed.outPath, output, "utf-8");
+    console.log(
+      `原理图审查完成：健康评分 ${report.summary.healthScore}/100 (${report.summary.healthGrade}) · 共检出 ${report.summary.totalFindings} 项，报告已写入 ${parsed.outPath}`,
+    );
+  } else {
+    console.log(output);
+  }
+}
+
 export async function main(argv = process.argv.slice(2)): Promise<void> {
   const parsed = parseCliArgs(argv);
   switch (parsed.command) {
@@ -584,6 +625,9 @@ export async function main(argv = process.argv.slice(2)): Promise<void> {
       return;
     case "check":
       await handleCheck(parsed);
+      return;
+    case "check-sch":
+      await handleCheckSch(parsed);
       return;
     case "fix":
       await handleFix(parsed);

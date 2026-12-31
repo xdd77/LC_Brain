@@ -1,10 +1,13 @@
+import { runSchematicAudit } from "../../src/core/analyzers/schematic-audit.js";
 import { runBoardAudit } from "../../src/core/audit-engine.js";
 import {
+  detectActiveDocumentKindInEda,
   extractLiveBoardSnapshotInEda,
+  extractLiveSchematicSnapshotInEda,
   resolveEdaGlobal,
 } from "./eda-runtime.js";
 
-const EXTENSION_VERSION = "0.7.0";
+const EXTENSION_VERSION = "0.8.0";
 const WORKBENCH_IFRAME_ID = "lc-brain-workbench";
 
 export function activate(): void {
@@ -71,6 +74,21 @@ export async function quickAudit(): Promise<void> {
   if (!host) return;
 
   try {
+    const kind = await detectActiveDocumentKindInEda(host);
+    if (kind === "sch") {
+      const schSnap = await extractLiveSchematicSnapshotInEda(host);
+      const schReport = runSchematicAudit(schSnap);
+      const { totalFindings, bySeverity, healthScore } = schReport.summary;
+      const msg = `LC-Brain 原理图防呆完成：评分 ${healthScore} · 共 ${totalFindings} 项（严重 ${bySeverity.error} / 警告 ${bySeverity.warning}）`;
+      host.sys_Message?.showToastMessage(
+        msg,
+        bySeverity.error > 0 ? "warn" : "success",
+        6,
+      );
+      await openWorkbench();
+      return;
+    }
+
     const snapshot = await extractLiveBoardSnapshotInEda(host, { includeDrc: true });
     const report = runBoardAudit(snapshot, { profileId: "jlc-2layer-free-1oz" });
     const { totalFindings, bySeverity, byTier } = report.summary;

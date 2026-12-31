@@ -1,3 +1,4 @@
+import { parseJlcedaNetlistToPinMap } from "../../src/core/analyzers/netlist-parser.ts";
 import type {
   BoardMutationAdapter,
   ComponentModifyPayload,
@@ -20,6 +21,8 @@ import type {
   PcbString,
   PcbVia,
   RgbaColor,
+  SchematicComponent,
+  SchematicSnapshot,
 } from "../../src/types/pcb.js";
 
 /**
@@ -128,6 +131,24 @@ export interface EdaComponentObject {
   getAllPins?(): Promise<EdaComponentPinObject[]>;
 }
 
+export interface EdaSchPinObject {
+  getState_PrimitiveId?(): string;
+  getState_PinNumber?(): string;
+  getState_PinName?(): string;
+  getState_NoConnected?(): boolean;
+}
+
+export interface EdaSchComponentObject {
+  getState_PrimitiveId(): string;
+  getState_Designator?(): string;
+  getState_Name?(): string;
+  getState_SupplierId?(): string;
+  getState_OtherProperty?(): Record<string, unknown> | undefined;
+  getState_X?(): number;
+  getState_Y?(): number;
+  getAllPins?(): Promise<EdaSchPinObject[]>;
+}
+
 export interface EdaHostApi {
   sys_Environment?: {
     getEditorCurrentVersion(): string;
@@ -152,6 +173,17 @@ export interface EdaHostApi {
   };
   pcb_SelectControl?: {
     clearSelected(): Promise<unknown>;
+    doSelectPrimitives(primitiveIds: string[]): Promise<unknown>;
+  };
+  sch_PrimitiveComponent?: {
+    getAll(): Promise<EdaSchComponentObject[]>;
+    getAllPinsByPrimitiveId?(id: string): Promise<EdaSchPinObject[]>;
+  };
+  sch_Netlist?: {
+    getNetlist(type?: string): Promise<string>;
+  };
+  sch_SelectControl?: {
+    clearSelected?(): Promise<unknown>;
     doSelectPrimitives(primitiveIds: string[]): Promise<unknown>;
   };
   pcb_PrimitiveLine: {
@@ -757,4 +789,141 @@ export async function undoAppliedBatchInEda(
   }
 
   return { revertedCount, failedCount, details };
+}
+
+/**
+ * Detect whether the currently focused JLCEDA Pro document is PCB (3), Schematic (1), or other.
+ */
+export async function detectActiveDocumentKindInEda(
+  eda: EdaHostApi,
+): Promise<"pcb" | "sch" | "other"> {
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  if (doc?.documentType === 3) return "pcb";
+  if (doc?.documentType === 1) return "sch";
+  return "other";
+}
+
+/**
+ * Extract a complete read-only `SchematicSnapshot` directly in-process inside JLCEDA Pro.
+ * Always passes `"JLCEDA"` (never `"JLCEDA_PRO"`) to `eda.sch_Netlist.getNetlist()`.
+ */
+export async function extractLiveSchematicSnapshotInEda(
+  eda: EdaHostApi,
+): Promise<SchematicSnapshot> {
+  const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
+  if (!doc || doc.documentType !== 1) {
+    throw new Error(
+      `当前焦点文档不是原理图（documentType=${String(doc?.documentType ?? null)}），请先切换到原理图标签页。`,
+    );
+  }
+  if (!eda.sch_PrimitiveComponent?.getAll) {
+    throw new Error("当前宿主版本未提供 sch_PrimitiveComponent.getAll 接口。");
+  }
+
+  const editorVersion = String(eda.sys_Environment?.getEditorCurrentVersion() ?? "");
+  let projectName: string | undefined;
+  let projectUuid: string | undefined = doc.parentProjectUuid;
+  if (eda.dmt_Project) {
+    try {
+      const info = await eda.dmt_Project.getCurrentProjectInfo();
+      projectName = info?.friendlyName || info?.name;
+      projectUuid = projectUuid || info?.uuid;
+    } catch {
+      // Optional metadata.
+    }
+  }
+
+  let rawNetlist = "";
+  try {
+    rawNetlist = (await eda.sch_Netlist?.getNetlist?.("JLCEDA")) ?? "";
+  } catch {
+    rawNetlist = "";
+  }
+  const pinNetMap = parseJlcedaNetlistToPinMap(rawNetlist);
+
+  const rawComps = (await eda.sch_PrimitiveComponent.getAll()) ?? [];
+  const components: SchematicComponent[] = [];
+  for (const c of rawComps) {
+    const pid = c.getState_PrimitiveId();
+    const designator = String(c.getState_Designator?.() ?? "");
+    const other = c.getState_OtherProperty?.() ?? {};
+    const rawVal = other.Value ?? other.value;
+    const compNets = pinNetMap.get(designator.trim());
+
+    let pins: SchematicComponent["pins"] = [];
+    try {
+      const rawPins = c.getAllPins
+        ? await c.getAllPins()
+        : eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId
+          ? await eda.sch_PrimitiveComponent.getAllPinsByPrimitiveId(pid)
+          : [];
+      pins = (rawPins ?? []).map((p) => {
+        const pinNumber = String(p.getState_PinNumber?.() ?? "");
+        return {
+          primitiveId: p.getState_PrimitiveId?.(),
+          pinNumber,
+          pinName: String(p.getState_PinName?.() ?? ""),
+          noConnected: Boolean(p.getState_NoConnected?.()),
+          net: compNets?.get(pinNumber.trim()) ?? "",
+        };
+      });
+    } catch {
+      pins = [];
+    }
+
+    components.push({
+      primitiveId: pid,
+      designator,
+      name: String(c.getState_Name?.() ?? "") || undefined,
+      value: rawVal !== undefined ? String(rawVal) : undefined,
+      supplierId: c.getState_SupplierId?.() || undefined,
+      x: c.getState_X?.(),
+      y: c.getState_Y?.(),
+      pins,
+    });
+  }
+
+  return {
+    capturedAt: new Date().toISOString(),
+    editorVersion,
+    projectUuid,
+    projectName,
+    documentUuid: doc.uuid,
+    components,
+  };
+}
+
+/**
+ * Highlight and zoom to schematic components on the active schematic sheet.
+ */
+export async function focusSchematicPrimitivesInEda(
+  eda: EdaHostApi,
+  primitiveIds: Array<string | undefined>,
+): Promise<{ ok: boolean; count: number; message: string }> {
+  const ids = Array.from(
+    new Set(
+      primitiveIds
+        .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
+        .map((id) => id.trim()),
+    ),
+  );
+  if (ids.length === 0) {
+    return { ok: false, count: 0, message: "当前项无可定位的原理图图元 ID" };
+  }
+  if (!eda.sch_SelectControl?.doSelectPrimitives) {
+    return { ok: false, count: 0, message: "当前宿主不支持原理图选中高亮 API" };
+  }
+  await eda.sch_SelectControl.clearSelected?.();
+  await eda.sch_SelectControl.doSelectPrimitives(ids);
+  if (eda.dmt_EditorControl?.zoomToSelectedPrimitives) {
+    await eda.dmt_EditorControl.zoomToSelectedPrimitives();
+  }
+  return {
+    ok: true,
+    count: ids.length,
+    message:
+      ids.length > 1
+        ? `已在原理图双高亮关联器件：${ids.join(" ⇄ ")}`
+        : `已在原理图高亮定位：${ids[0]}`,
+  };
 }

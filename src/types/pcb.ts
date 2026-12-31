@@ -498,3 +498,47 @@ export interface FixExecutionReport {
   results: FixActionResult[];
   skipped: SkippedFixItem[];
 }
+
+export interface SchematicPin {
+  pinNumber: string;
+  pinName?: string;
+  net: string;
+  noConnected?: boolean;
+  primitiveId?: string;
+}
+
+export interface SchematicComponent {
+  primitiveId: string;
+  designator: string;
+  name?: string;
+  value?: string;
+  supplierId?: string;
+  x?: number;
+  y?: number;
+  pins: SchematicPin[];
+}
+
+export interface SchematicSnapshot {
+  capturedAt: string;
+  editorVersion: string;
+  projectUuid?: string;
+  projectName?: string;
+  documentUuid: string;
+  components: SchematicComponent[];
+}
+
+export interface SchematicAuditReport {
+  generatedAt: string;
+  projectName?: string;
+  documentUuid: string;
+  editorVersion: string;
+  summary: {
+    totalFindings: number;
+    healthScore: number;
+    healthGrade: HealthGrade;
+    bySeverity: Record<Severity, number>;
+    componentCount: number;
+    netCount: number;
+  };
+  findings: Finding[];
+}
