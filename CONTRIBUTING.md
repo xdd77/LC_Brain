@@ -20,7 +20,6 @@ npm test
 
 ## 3. 代码与提交规范
 
-- **风格与设计记忆锚点**：修改 UI、动效、核心架构或从上下文压缩恢复前，请先阅读 [docs/DESIGN_MEMORY.md](./docs/DESIGN_MEMORY.md) 对齐既定风格、明确否决项与嘉立创实机契约，并在重大变更后同步更新该文档。
 - **TypeScript 严格模式**：`tsconfig.json` 开启 `strict: true`，禁止新增未校验的 `any` 逃生舱。
 - **确定性核心与规则隔离**：硬件工艺标准统一放在 `knowledge/jlc-process.json`，避免在业务逻辑中散落魔法数字。
 - **Conventional Commits**：提交信息请使用标准前缀：
